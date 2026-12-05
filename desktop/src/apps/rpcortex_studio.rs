@@ -1,6 +1,7 @@
-//! RPCortex Studio on Orbit's side: whether it's installed and a board is plugged in, opening it in a terminal (in
-//! Orbit's theme, when that is one of the themes they share), and its one setting, the theme, read from and written to
-//! its own config.json ({"theme": "<name>"}; the file holds nothing else). It has no service, port or web page.
+//! RPCortex Studio on Orbit's side: whether it's installed and a board is plugged in, opening it (the desktop app, RPC
+//! Studio, when Orbit put it here; else the terminal program in a terminal, in Orbit's theme when that is one of the
+//! themes they share), and the terminal program's one setting, the theme, read from and written to its own config.json
+//! ({"theme": "<name>"}; the file holds nothing else). It has no service, port or web page.
 use super::{field, release_info, with, App, Ctx};
 use crate::recipes::rpcortex_studio::version_said;
 use crate::util::{bad, Res};
@@ -30,6 +31,23 @@ pub fn exe() -> PathBuf {
 
 pub fn installed() -> bool {
     exe().is_file()
+}
+
+/// The desktop app, when Orbit put it here (its note in Studio's folder names it, and it's there).
+pub fn desktop_app() -> Option<PathBuf> {
+    let note = std::fs::read_to_string(exe().with_file_name("orbit-install.json")).ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null);
+    if !note["desktop"].as_str().is_some_and(|n| !n.is_empty()) {
+        return None;
+    }
+    let p = if cfg!(windows) {
+        exe().with_file_name("rpc-studio.exe")
+    } else if cfg!(target_os = "macos") {
+        crate::config::home().join("Applications").join("RPC Studio.app")
+    } else {
+        exe().with_file_name("rpc-studio.AppImage")
+    };
+    p.exists().then_some(p)
 }
 
 /// Its settings file (only the theme).
@@ -129,7 +147,8 @@ impl App for RpcortexStudio {
         "open".into()
     }
     fn own_settings(&self) -> Option<Value> {
-        Some(json!({"id": "open", "label": "open RPCortex Studio", "help": "Its theme can be changed inside it too."}))
+        let label = if desktop_app().is_some() { "open RPC Studio" } else { "open RPCortex Studio" };
+        Some(json!({"id": "open", "label": label, "help": "Its theme can be changed inside it too."}))
     }
     fn forget_found(&self) {
         self.version.lock().unwrap().clear(); // an update: ask the new program
@@ -138,7 +157,11 @@ impl App for RpcortexStudio {
     fn status(&self) -> Value {
         let v = self.version();
         let found = boards();
-        let mut facts = vec![json!(["program", exe().display().to_string()])];
+        let mut facts = vec![];
+        if let Some(app) = desktop_app() {
+            facts.push(json!(["desktop app", app.display().to_string()]));
+        }
+        facts.push(json!(["program", exe().display().to_string()]));
         let (state, headline) = if !cfg!(windows) && found.is_empty() {
             ("ok", "Ready · no board plugged in".to_string())
         } else if cfg!(windows) {
@@ -162,7 +185,7 @@ impl App for RpcortexStudio {
         let follow = self.hub().get("followTheme").and_then(|v| v.as_bool()).unwrap_or(true);
         vec![json!({"title": "look", "fields": [
             with(field("followTheme", "Open it in Orbit's theme", "bool", json!(follow), "hub"),
-                 json!({"help": "When Orbit's theme is one RPCortex Studio has too (all the built-in ones), it opens in it."})),
+                 json!({"help": "When Orbit's theme is one RPCortex Studio has too (all the built-in ones), the terminal program opens in it."})),
             with(field("theme", "Its own theme", "choice", json!(if cur.is_empty() { "tui".to_string() } else { cur }), "app"),
                  json!({"options": options, "help": "Used when it isn't opened in Orbit's theme. Kept in its own settings file."})),
         ]})]
@@ -187,6 +210,13 @@ impl App for RpcortexStudio {
     }
 
     fn actions(&self) -> Vec<Value> {
+        if desktop_app().is_some() {
+            return vec![
+                json!({"id": "open", "label": "open RPC Studio", "group": "open", "primary": true}),
+                json!({"id": "terminal", "label": "open in a terminal", "group": "open"}),
+                json!({"id": "releases", "label": "releases", "group": "open"}),
+            ];
+        }
         vec![
             json!({"id": "open", "label": "open RPCortex Studio", "group": "open", "primary": true}),
             json!({"id": "releases", "label": "releases", "group": "open"}),
@@ -195,7 +225,19 @@ impl App for RpcortexStudio {
 
     fn run_action(&self, action: &str, _args: &Map<String, Value>) -> Res<Value> {
         match action {
-            "open" => {
+            "open" if desktop_app().is_some() => {
+                let app = desktop_app().unwrap_or_default().to_string_lossy().into_owned();
+                // a Mac app is opened the way the Finder opens it; elsewhere it is the program itself
+                let argv = if cfg!(target_os = "macos") { vec!["open".to_string(), app] } else { vec![app] };
+                if self.ctx.dry_run() {
+                    return Ok(json!({"ok": true, "message": format!("dry run: would open {}", argv.join(" "))}));
+                }
+                if !self.ctx.runner.launch(&argv) {
+                    return Err(bad("couldn't open RPC Studio"));
+                }
+                Ok(json!({"ok": true, "message": "opened RPC Studio"}))
+            }
+            "open" | "terminal" => {
                 let mut argv = vec![exe().to_string_lossy().into_owned()];
                 if let Some(t) = self.launch_theme() {
                     argv.extend(["tui".into(), "--theme".into(), t]);

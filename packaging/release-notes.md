@@ -1,5 +1,9 @@
 **Orbit** by NovaLabs: one place for YTM Starcast, Nova, YTDL-UI and xmas-tui. Each download is the program itself: nothing to unpack, and nothing else to install.
 
+**New in 0.8.6**
+
+- **RPCortex Studio comes as a desktop app.** From RPCortex Studio 1.6.0, Orbit installs RPC Studio, its desktop app with a window of its own, next to the terminal program (which keeps the `rpc` command): an AppImage with an apps-menu entry on Linux, RPC Studio.app in your Applications folder on a Mac, and a Start-menu entry on Windows. *open* in Orbit opens the desktop app; the terminal program is a button away. Every file is still checked against the release's checksums, and releases before 1.6.0 install as they always did.
+
 **New in 0.8.5**
 
 - **RPCortex Studio**: control an RPCortex device from your computer (files, packages, firmware, logs and a terminal, over USB serial). Orbit installs its ready-made program on Linux (x86-64), Windows (x64) and Macs with Apple chips, checked against the release's checksums, with the `rpcortex-studio` and `rpc` commands (Linux and macOS) or a Start-menu entry (Windows). Its page in Orbit shows whether a board is plugged in, opens it in a terminal in Orbit's theme, and sets its own theme. On Linux, Orbit checks that you may open the board's serial port and says how if not.

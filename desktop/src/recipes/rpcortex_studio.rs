@@ -1,15 +1,23 @@
-//! RPCortex Studio (dash1101/rpcortex-studio): the computer's side of an RPCortex device, a full-screen terminal app
-//! and the `rpc` command, over USB serial. Linux x86-64, Windows x86-64 and Macs with Apple chips.
+//! RPCortex Studio (dash1101/rpcortex-studio): the computer's side of an RPCortex device, over USB serial. Linux
+//! x86-64, Windows x86-64 and Macs with Apple chips. It comes in two forms, and Orbit installs both:
 //!
-//! Each release has one self-contained program per system (rpcortex-studio-<linux-x64|macos-arm64|windows-x64.exe>),
-//! checked here against the release's SHA256SUMS. Orbit gives it a folder of its own and, on Linux and macOS, puts
-//! `rpcortex-studio` (and, if chosen, `rpc`: the same program, which acts as the command-line tool under that name) in
-//! ~/.local/bin. On Windows it gets a Start-menu entry. It has no service, port or web page: it's opened in a terminal.
+//! - **The desktop app, RPC Studio** (from 1.6.0): a window of its own. Each release has a portable copy per system:
+//!   rpcortex-studio-desktop-linux-x64.AppImage (one runnable file, put in Studio's folder, with an apps-menu entry and
+//!   icon), rpcortex-studio-desktop-windows-x64.exe (the program itself, next to the terminal one, with a Start-menu
+//!   entry; it needs WebView2, which Windows 10 and 11 have) and rpcortex-studio-desktop-macos-arm64.tar.gz (RPC
+//!   Studio.app, put in ~/Applications). The release's installers (.deb, -setup.exe, .dmg) aren't used.
+//! - **The terminal program** (rpcortex-studio-<linux-x64|macos-arm64|windows-x64.exe>): a full-screen terminal app,
+//!   and the `rpc` command-line tool under that name. On Linux and macOS, `rpcortex-studio` (and, if chosen, `rpc`)
+//!   go in ~/.local/bin. Releases before 1.6.0 have only this, and get what they always did, with a Start-menu entry
+//!   for it on Windows.
+//!
+//! Every file is checked against the release's SHA256SUMS. Orbit's note in Studio's folder (orbit-install.json) says
+//! which version it put there, and which of its files live outside that folder, so removing it takes exactly those.
 use crate::engine::Session;
 use crate::engine::Sources;
 use crate::host::Host;
 use crate::recipe::{need, option, step, Recipe, RecipeBase, StepDef};
-use crate::util::{failed, Res};
+use crate::util::{self, failed, Res};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,6 +25,10 @@ use std::sync::Arc;
 const REPO: &str = "dash1101/rpcortex-studio";
 const SUMS: &str = "SHA256SUMS";
 const MARKER: &str = "orbit-install.json";
+/// The desktop app's id (its Tauri identifier): the name of its apps-menu entry and icon on Linux.
+const APP_ID: &str = "app.novalabs.rpcstudio";
+/// Studio's icon as Orbit shows it (web/apps, from Studio's own repository).
+const ICON: &str = include_str!("../../../web/apps/rpcortex-studio.svg");
 
 fn sv(p: &std::path::Path) -> String {
     p.to_string_lossy().into_owned()
@@ -41,6 +53,38 @@ fn can_read_write(p: &std::path::Path) -> bool {
         let _ = p;
         true
     }
+}
+
+/// The icon for the apps menu: Studio's mark is drawn for dark backgrounds (a white R), so it sits on the dark tile the
+/// desktop app's own icon has, and stays visible on a light menu.
+pub fn menu_icon() -> String {
+    match ICON.find("<svg").and_then(|i| ICON[i..].find('>').map(|j| i + j + 1)) {
+        Some(end) => format!("{}\n  <rect width=\"256\" height=\"256\" rx=\"56\" fill=\"#0b1020\"/>{}", &ICON[..end], &ICON[end..]),
+        None => ICON.to_string(),
+    }
+}
+
+/// A path as one argument of a .desktop file's Exec line: quoted, with the characters the spec reserves escaped,
+/// then escaped again as the file's string values are.
+pub fn exec_arg(p: &str) -> String {
+    let mut q = String::from("\"");
+    for c in p.chars() {
+        if matches!(c, '"' | '`' | '$' | '\\') {
+            q.push('\\');
+        }
+        q.push(c);
+    }
+    q.push('"');
+    q.replace('\\', "\\\\").replace('%', "%%")
+}
+
+/// The desktop app's apps-menu entry. GTK names its window after the program (rpc-studio), since the app leaves
+/// its GTK app id off: StartupWMClass ties the window to this entry, so the dock shows its name and icon.
+pub fn menu_entry(app: &str, icon: &str) -> String {
+    ["[Desktop Entry]".to_string(), "Type=Application".into(), "Name=RPC Studio".into(), "GenericName=RPCortex device tool".into(),
+     "Comment=Drive an RPCortex board from the computer: files, packages, firmware, logs and a terminal".into(),
+     format!("Exec={}", exec_arg(app)), format!("Icon={icon}"), "Terminal=false".into(), "Categories=Development;Electronics;".into(),
+     "Keywords=RPCortex;rpc;serial;board;".into(), "StartupWMClass=rpc-studio".into(), String::new()].join("\n")
 }
 
 /// "rpcortex-studio 1.0.0" → "1.0.0".
@@ -86,6 +130,65 @@ impl RpcortexStudioRecipe {
         }
     }
 
+    /// The desktop app's file for this computer, or None where there is none (as for the terminal program).
+    pub fn desktop_asset(&self) -> Option<String> {
+        let h = self.h();
+        match (h.system.as_str(), h.arch.as_str()) {
+            ("linux", "amd64") => Some("rpcortex-studio-desktop-linux-x64.AppImage".into()),
+            ("darwin", "arm64") => Some("rpcortex-studio-desktop-macos-arm64.tar.gz".into()),
+            ("windows", "amd64") => Some("rpcortex-studio-desktop-windows-x64.exe".into()),
+            _ => None,
+        }
+    }
+
+    /// The desktop app's file in this release, when it has one (1.6.0 and later).
+    pub fn desktop_in(&self, rel: &Value) -> Option<String> {
+        self.desktop_asset().filter(|n| rel["assets"].get(n).is_some())
+    }
+
+    /// Where the desktop app goes: in Studio's folder (Linux, Windows), or ~/Applications (macOS).
+    pub fn desktop_app(&self) -> PathBuf {
+        match self.h().system.as_str() {
+            "windows" => self.dir().join("rpc-studio.exe"),
+            "darwin" => self.h().home.join("Applications").join("RPC Studio.app"),
+            _ => self.dir().join("rpc-studio.AppImage"),
+        }
+    }
+
+    fn menu_entry_path(&self) -> PathBuf {
+        self.h().local_app_data().join("applications").join(format!("{APP_ID}.desktop"))
+    }
+
+    fn menu_icon_path(&self) -> PathBuf {
+        self.h().local_app_data().join("icons/hicolor/scalable/apps").join(format!("{APP_ID}.svg"))
+    }
+
+    fn app_shortcut_path(&self) -> PathBuf {
+        self.h().start_menu().join("RPC Studio.lnk")
+    }
+
+    /// What the desktop app puts outside Studio's folder on this system (noted in orbit-install.json).
+    pub fn outside(&self) -> Vec<PathBuf> {
+        match self.h().system.as_str() {
+            "windows" => vec![self.app_shortcut_path()],
+            "darwin" => vec![self.desktop_app()],
+            _ => vec![self.menu_entry_path(), self.menu_icon_path()],
+        }
+    }
+
+    /// Orbit's note of what it installed (empty when there is none).
+    fn marker(&self) -> Value {
+        std::fs::read_to_string(self.dir().join(MARKER)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null)
+    }
+
+    /// The files outside Studio's folder that Orbit's note says it put there: only ones this recipe would put there
+    /// (the note never makes Orbit remove anything else).
+    fn ours_outside(&self) -> Vec<PathBuf> {
+        let mine = self.outside();
+        self.marker()["outside"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).map(PathBuf::from)
+            .filter(|p| mine.contains(p)).collect()).unwrap_or_default()
+    }
+
     /// The commands in ~/.local/bin (Linux and macOS): rpcortex-studio, and rpc when chosen.
     fn links(&self) -> Vec<PathBuf> {
         let b = self.h().bin_dir();
@@ -102,9 +205,12 @@ impl RpcortexStudioRecipe {
     }
 
     fn written_version(&self) -> String {
-        std::fs::read_to_string(self.dir().join(MARKER)).ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| v["version"].as_str().map(String::from)).unwrap_or_default()
+        self.marker()["version"].as_str().unwrap_or("").to_string()
+    }
+
+    /// Whether Orbit put the desktop app here (its note says so, and it's there).
+    pub fn has_desktop(&self) -> bool {
+        self.marker()["desktop"].as_str().is_some_and(|n| !n.is_empty()) && util::exists(&self.desktop_app())
     }
 
     /// Linux: whether this user may open the board's serial port. With a board plugged in, its port is tried itself
@@ -125,7 +231,13 @@ impl RpcortexStudioRecipe {
         let name = self.asset_name().ok_or_else(|| failed("RPCortex Studio has no program for this computer.", ""))?;
         let rel = s.release_with(REPO, &|r| r["assets"].get(&name).is_some())?;
         s.asset(&rel, SUMS, REPO)?;
+        // the desktop app when the release has it (1.6.0 on); before that, the terminal program alone, as always
+        let desktop = self.desktop_in(&rel);
+        if let Some(d) = &desktop {
+            s.asset(&rel, d, REPO)?;
+        }
         s.detail(rel["tag"].as_str().unwrap_or(""));
+        s.vars.insert("desktop".into(), json!(desktop));
         s.vars.insert("rel".into(), rel);
         Ok(true)
     }
@@ -134,6 +246,11 @@ impl RpcortexStudioRecipe {
         let rel = s.vars["rel"].clone();
         let name = self.asset_name().unwrap_or_default();
         let f = s.download(&rel, &name, REPO, None)?;
+        let desktop = s.var_str("desktop");
+        if !desktop.is_empty() {
+            let d = s.download(&rel, &desktop, REPO, None)?;
+            s.vars.insert("desktopFile".into(), json!(sv(&d)));
+        }
         let sums = s.fetch_text(&rel, SUMS, REPO)?;
         s.vars.insert("file".into(), json!(sv(&f)));
         s.vars.insert("sums".into(), json!(sums));
@@ -143,28 +260,70 @@ impl RpcortexStudioRecipe {
     fn verify(&self, s: &mut Session) -> Res<bool> {
         let (file, sums) = (PathBuf::from(s.var_str("file")), s.var_str("sums"));
         s.verify(&file, &sums, &self.asset_name().unwrap_or_default())?;
+        let desktop = s.var_str("desktop");
+        if !desktop.is_empty() {
+            s.verify(&PathBuf::from(s.var_str("desktopFile")), &sums, &desktop)?;
+        }
         Ok(true)
     }
 
     fn put(&self, s: &mut Session) -> Res<bool> {
-        s.place(&PathBuf::from(s.var_str("file")), &self.exe())?;
+        let windows = self.h().system == "windows";
+        let busy = |e: util::Error| match e {
+            util::Error::Failed(m, _) if windows => failed(m, "If RPC Studio or RPCortex Studio is open, close it, then try again."),
+            e => e,
+        };
+        let before = self.ours_outside();
+        s.place(&PathBuf::from(s.var_str("file")), &self.exe()).map_err(busy)?;
+        let desktop = s.var_str("desktop");
+        let mut outside: Vec<PathBuf> = vec![];
+        if desktop.is_empty() {
+            // a release without the desktop app: one an earlier install put here goes, so nothing is left behind
+            let mut old = before;
+            if self.h().system != "darwin" {
+                old.push(self.desktop_app());
+            }
+            s.remove(&old)?;
+        } else if self.h().system == "darwin" {
+            let unpacked = s.extract(&PathBuf::from(s.var_str("desktopFile")))?;
+            let app = unpacked.join("RPC Studio.app");
+            if !s.dry_run && !app.join("Contents").join("MacOS").is_dir() {
+                return Err(failed(format!("{desktop} doesn't contain RPC Studio.app."), "The release may be incomplete; try again later."));
+            }
+            s.replace_dir(&app, &self.desktop_app())?;
+            outside.push(self.desktop_app());
+        } else {
+            s.place(&PathBuf::from(s.var_str("desktopFile")), &self.desktop_app()).map_err(busy)?;
+            outside = self.outside();
+        }
         let v = s.vars["rel"]["tag"].as_str().unwrap_or("").trim_start_matches(['v', 'V']).to_string();
-        s.write_file(&self.dir().join(MARKER), &json!({"version": v, "file": self.asset_name()}).to_string(), None)?;
+        let note = json!({"version": v, "file": self.asset_name(), "desktop": if desktop.is_empty() { Value::Null } else { json!(desktop) },
+                          "outside": outside.iter().map(|p| sv(p)).collect::<Vec<_>>()});
+        s.write_file(&self.dir().join(MARKER), &note.to_string(), None)?;
         Ok(true)
     }
 
-    /// Linux and macOS: the commands (links, only over links or nothing). Windows: a Start-menu entry.
+    /// Linux and macOS: the commands (links, only over links or nothing), and on Linux the desktop app's apps-menu
+    /// entry and icon. Windows: a Start-menu entry, RPC Studio (the desktop app) when it's here, else RPCortex Studio.
     fn commands(&self, s: &mut Session) -> Res<bool> {
         let h = self.h();
+        let desktop = !s.var_str("desktop").is_empty();
         if h.system == "windows" {
-            let link = self.shortcut_path();
+            let (link, target) = if desktop { (self.app_shortcut_path(), self.desktop_app()) } else { (self.shortcut_path(), self.exe()) };
             let ps = |x: &str| format!("'{}'", x.replace('\'', "''"));
             let script = format!("New-Item -ItemType Directory -Force -Path {} | Out-Null;$s=(New-Object -ComObject WScript.Shell).CreateShortcut({});\
                                   $s.TargetPath={};$s.WorkingDirectory={};$s.Description='Control an RPCortex device';$s.Save()",
-                                 ps(&sv(link.parent().unwrap())), ps(&sv(&link)), ps(&sv(&self.exe())), ps(&sv(&self.dir())));
+                                 ps(&sv(link.parent().unwrap())), ps(&sv(&link)), ps(&sv(&target)), ps(&sv(&self.dir())));
             s.run(&[h.tool("powershell"), "-NoProfile".into(), "-NonInteractive".into(), "-ExecutionPolicy".into(), "Bypass".into(),
                     "-Command".into(), script], &[0], false, Some("Couldn't add RPCortex Studio to the Start menu."), "")?;
+            if desktop {
+                s.remove(&[self.shortcut_path()])?; // one entry: the terminal program's goes
+            }
             return Ok(true);
+        }
+        if desktop && h.system == "linux" {
+            s.write_file(&self.menu_icon_path(), &menu_icon(), None)?;
+            s.write_file(&self.menu_entry_path(), &menu_entry(&sv(&self.desktop_app()), APP_ID), None)?;
         }
         let [studio, rpc] = [self.links()[0].clone(), self.links()[1].clone()];
         s.symlink(&self.exe(), &studio)?;
@@ -189,7 +348,9 @@ impl RpcortexStudioRecipe {
     }
 
     fn remove_files(&self, s: &mut Session) -> Res<bool> {
+        // what lives outside the folder is read from Orbit's note before the folder (and the note) goes
         let mut paths = vec![self.dir(), self.shortcut_path()];
+        paths.extend(self.ours_outside());
         for l in self.links() {
             // only links to this program (never someone else's rpc)
             if std::fs::read_link(&l).map(|t| t == self.exe()).unwrap_or(false) {
@@ -206,7 +367,7 @@ impl RpcortexStudioRecipe {
                 Ok(()) => break,
                 Err(crate::util::Error::Cancelled) => return Err(crate::util::Error::Cancelled),
                 Err(e) if tries >= 10 || self.h().system != "windows" => {
-                    return Err(failed(e.to_string(), "If RPCortex Studio is open, close it, then try again."));
+                    return Err(failed(e.to_string(), "If RPC Studio or RPCortex Studio is open, close it, then try again."));
                 }
                 Err(_) => {
                     tries += 1;
@@ -245,7 +406,7 @@ impl Recipe for RpcortexStudioRecipe {
     fn platform(&self, system: &str) -> (String, String) {
         match system {
             "linux" => ("full".into(), "Linux on x86-64.".into()),
-            "windows" => ("full".into(), "Windows 10 and 11 on x86-64. It opens in Windows Terminal or the console.".into()),
+            "windows" => ("full".into(), "Windows 10 and 11 on x86-64 (its desktop app uses WebView2, which they have).".into()),
             "darwin" => ("full".into(), "Macs with Apple chips (no Intel build).".into()),
             _ => ("none".into(), "RPCortex Studio isn't available on this system.".into()),
         }
@@ -280,7 +441,8 @@ impl Recipe for RpcortexStudioRecipe {
                 v = version_said(&out);
             }
         }
-        json!({"installed": true, "version": v, "where": sv(&self.dir()), "how": "its ready-made program"})
+        let how = if self.has_desktop() { "its desktop app and terminal program" } else { "its ready-made program" };
+        json!({"installed": true, "version": v, "where": sv(&self.dir()), "how": how})
     }
 
     fn requirements(&self, op: &str) -> Vec<Value> {
@@ -294,6 +456,16 @@ impl Recipe for RpcortexStudioRecipe {
             out.push(need(&format!("Access to USB serial ports (the {group} group)"), ok,
                           &format!("Run `sudo usermod -aG {group} $USER`, then log out and back in. Until then RPCortex Studio can't open the board."),
                           false, ""));
+            // an AppImage mounts itself with FUSE: without it, the desktop app doesn't start (the terminal one does).
+            // Not asked when the release Orbit would install is known to come without the desktop app.
+            let latest = self.base.sources.cached_with(REPO, &|r| self.wants(r));
+            let desktop = latest.map(|r| self.desktop_in(&r).is_some()).unwrap_or(true);
+            if desktop {
+                let fuse = self.h().which("fusermount3").is_some() || self.h().which("fusermount").is_some();
+                out.push(need("FUSE, to start the desktop app (an AppImage)", fuse,
+                              "Install your system's FUSE package (fuse3 on most). Without it, RPC Studio's window won't open; the terminal program works anyway.",
+                              false, ""));
+            }
         }
         out
     }
@@ -310,32 +482,60 @@ impl Recipe for RpcortexStudioRecipe {
                     "The same program under the name rpc, the command-line tool (`rpc exec \"ver\"` …). Never replaces an rpc that isn't RPCortex Studio's.")]
     }
 
-    fn assets(&self, _rel: &Value) -> Vec<String> {
-        self.asset_name().map(|n| vec![n, SUMS.into()]).unwrap_or_default()
+    fn assets(&self, rel: &Value) -> Vec<String> {
+        let Some(n) = self.asset_name() else { return vec![] };
+        let mut out = vec![n];
+        out.extend(self.desktop_in(rel));
+        out.push(SUMS.into());
+        out
     }
 
     fn summary(&self, op: &str, opts: &Map<String, Value>, rel: Option<&Value>) -> Vec<String> {
         let purge = opts.get("purge").and_then(|v| v.as_bool()).unwrap_or(false);
         if op == "uninstall" {
-            return vec![
-                format!("Remove {} and its commands or Start-menu entry", self.dir().display()),
+            let mut out = vec![format!("Remove {} and its commands or Start-menu entry", self.dir().display())];
+            if self.ours_outside().contains(&self.desktop_app()) {
+                out.push(format!("Remove RPC Studio from {}", self.h().home.join("Applications").display()));
+            } else if !self.ours_outside().is_empty() && self.h().system == "linux" {
+                out.push("Remove RPC Studio from your apps menu".into());
+            }
+            out.push(
                 if purge { format!("Delete its settings ({})", self.config_dir().display()) }
-                else { format!("Keep its settings ({})", self.config_dir().display()) },
-            ];
+                else { format!("Keep its settings ({})", self.config_dir().display()) });
+            return out;
         }
         let v = rel.and_then(|r| r["tag"].as_str()).unwrap_or("the latest release");
-        let mut out = vec![
-            format!("Download RPCortex Studio {v} ({}) from GitHub and check it against the release's checksums", self.asset_name().unwrap_or_default()),
-            format!("Put it in {} (just for you, no administrator needed)", self.dir().display()),
-        ];
-        if self.h().system == "windows" {
-            out.push("Add RPCortex Studio to the Start menu".into());
+        let system = self.h().system.as_str();
+        let desktop = rel.and_then(|r| self.desktop_in(r));
+        let mut out = vec![];
+        if let Some(d) = &desktop {
+            out.push(format!("Download RPCortex Studio {v} from GitHub, the desktop app ({d}) and the terminal program ({}), and check them \
+                              against the release's checksums", self.asset_name().unwrap_or_default()));
+            if system == "darwin" {
+                out.push(format!("Put RPC Studio in {} and the terminal program in {} (just for you, no administrator needed)",
+                                 self.h().home.join("Applications").display(), self.dir().display()));
+            } else {
+                out.push(format!("Put them in {} (just for you, no administrator needed)", self.dir().display()));
+            }
+            match system {
+                "windows" => out.push("Add RPC Studio to the Start menu".into()),
+                "linux" => out.push("Add RPC Studio to your apps menu".into()),
+                _ => {}
+            }
+        } else {
+            out.push(format!("Download RPCortex Studio {v} ({}) from GitHub and check it against the release's checksums", self.asset_name().unwrap_or_default()));
+            out.push(format!("Put it in {} (just for you, no administrator needed)", self.dir().display()));
+        }
+        if system == "windows" {
+            if desktop.is_none() {
+                out.push("Add RPCortex Studio to the Start menu".into());
+            }
         } else if opts.get("rpc").and_then(|v| v.as_bool()).unwrap_or(true) {
             out.push("Add the rpcortex-studio and rpc commands (in ~/.local/bin)".into());
         } else {
             out.push("Add the rpcortex-studio command (in ~/.local/bin)".into());
         }
-        out.push("Check that it starts and says its version".into());
+        out.push("Check that the terminal program starts and says its version".into());
         out
     }
 
@@ -352,7 +552,11 @@ impl Recipe for RpcortexStudioRecipe {
             step("download", "Download", 4.0, me(Self::download)),
             step("verify", "Check the download", 0.5, me(Self::verify)),
             step("put", "Put it in its folder", 0.5, me(Self::put)),
-            step("commands", if self.h().system == "windows" { "Add it to the Start menu" } else { "Add its commands" }, 0.5, me(Self::commands)),
+            step("commands", match self.h().system.as_str() {
+                "windows" => "Add it to the Start menu",
+                "linux" => "Add its commands and menu entry",
+                _ => "Add its commands",
+            }, 0.5, me(Self::commands)),
             step("check", "Check that it starts", 0.5, me(Self::check)),
         ]
     }
@@ -363,8 +567,11 @@ impl Recipe for RpcortexStudioRecipe {
             return json!({"headline": "RPCortex Studio is removed.", "body": if purge { "Its settings are gone too." } else { "Its settings are kept." }, "next": []});
         }
         let first = !sess.vars.get("before").and_then(|b| b["installed"].as_bool()).unwrap_or(false);
-        let body = "Plug in your RPCortex board, then open RPCortex Studio: it finds the board by itself. It opens in a terminal \
-                    (80×24 or larger).";
+        let body = if sess.var_str("desktop").is_empty() {
+            "Plug in your RPCortex board, then open RPCortex Studio: it finds the board by itself. It opens in a terminal (80×24 or larger)."
+        } else {
+            "Plug in your RPCortex board, then open RPC Studio: it finds the board by itself and opens in a window of its own."
+        };
         let next = vec![json!({"id": "app", "label": "open in orbit", "kind": "app", "app": self.id(), "primary": true})];
         json!({"headline": if first { "RPCortex Studio is installed." } else { "RPCortex Studio is updated." }, "body": body, "next": next})
     }
@@ -394,6 +601,126 @@ mod tests {
         assert_eq!(r("linux", "amd64").exe(), PathBuf::from("/home/u/.local/share/rpcortex-studio/rpcortex-studio"));
         assert!(r("linux", "amd64").wants(&json!({"assets": {"rpcortex-studio-linux-x64": {}}})));
         assert!(!r("linux", "amd64").wants(&json!({"assets": {"rpcortex-studio-macos-arm64": {}}})));
+    }
+
+    fn release(names: &[&str]) -> Value {
+        let assets: Map<String, Value> = names.iter().map(|n| (n.to_string(), json!({"size": 1}))).collect();
+        json!({"tag": "v1.6.0", "assets": assets})
+    }
+
+    const OLD: [&str; 4] = ["rpcortex-studio-linux-x64", "rpcortex-studio-macos-arm64", "rpcortex-studio-windows-x64.exe", "SHA256SUMS"];
+    const DESKTOP: [&str; 6] = ["rpcortex-studio-desktop-linux-x64.AppImage", "rpcortex-studio-desktop-linux-x64.deb",
+                                "rpcortex-studio-desktop-windows-x64.exe", "rpcortex-studio-desktop-windows-x64-setup.exe",
+                                "rpcortex-studio-desktop-macos-arm64.tar.gz", "rpcortex-studio-desktop-macos-arm64.dmg"];
+
+    #[test]
+    fn the_desktop_app_comes_with_releases_that_have_it() {
+        let r = |s, a| RpcortexStudioRecipe::new(host(s, a), Arc::new(Sources::github()));
+        let new = release(&[&OLD[..], &DESKTOP[..]].concat());
+        let old = release(&OLD);
+        // the portable copy for each computer, never an installer
+        assert_eq!(r("linux", "amd64").desktop_in(&new).as_deref(), Some("rpcortex-studio-desktop-linux-x64.AppImage"));
+        assert_eq!(r("windows", "amd64").desktop_in(&new).as_deref(), Some("rpcortex-studio-desktop-windows-x64.exe"));
+        assert_eq!(r("darwin", "arm64").desktop_in(&new).as_deref(), Some("rpcortex-studio-desktop-macos-arm64.tar.gz"));
+        for (s, a) in [("linux", "arm64"), ("darwin", "amd64"), ("windows", "arm64")] {
+            assert_eq!(r(s, a).desktop_asset(), None, "{s} {a}");
+            assert_eq!(r(s, a).desktop_in(&new), None, "{s} {a}");
+        }
+        // 1.5.2 and older: the terminal program alone, as before
+        for (s, a) in [("linux", "amd64"), ("windows", "amd64"), ("darwin", "arm64")] {
+            let x = r(s, a);
+            assert_eq!(x.desktop_in(&old), None);
+            assert!(x.wants(&old) && x.wants(&new), "{s}: a release is chosen by the terminal program, as before");
+            assert_eq!(x.assets(&old), vec![x.asset_name().unwrap(), SUMS.to_string()]);
+            assert_eq!(x.assets(&new), vec![x.asset_name().unwrap(), x.desktop_asset().unwrap(), SUMS.to_string()]);
+        }
+        // a release with only the desktop app for this computer isn't one Orbit can install
+        assert!(!r("linux", "amd64").wants(&release(&["rpcortex-studio-desktop-linux-x64.AppImage", "SHA256SUMS"])));
+    }
+
+    #[test]
+    fn where_the_desktop_app_goes() {
+        let r = |s, a| RpcortexStudioRecipe::new(host(s, a), Arc::new(Sources::github()));
+        let linux = r("linux", "amd64");
+        assert_eq!(linux.desktop_app(), PathBuf::from("/home/u/.local/share/rpcortex-studio/rpc-studio.AppImage"));
+        assert_eq!(linux.outside(), vec![PathBuf::from("/home/u/.local/share/applications/app.novalabs.rpcstudio.desktop"),
+                                         PathBuf::from("/home/u/.local/share/icons/hicolor/scalable/apps/app.novalabs.rpcstudio.svg")]);
+        let mac = r("darwin", "arm64");
+        assert_eq!(mac.desktop_app(), PathBuf::from("/home/u/Applications/RPC Studio.app"));
+        assert_eq!(mac.outside(), vec![mac.desktop_app()]);
+        let win = r("windows", "amd64");
+        assert_eq!(win.desktop_app(), win.dir().join("rpc-studio.exe"));
+        assert_eq!(win.outside(), vec![win.h().start_menu().join("RPC Studio.lnk")]);
+    }
+
+    #[test]
+    fn what_orbit_will_do_says_which_form_it_installs() {
+        let r = RpcortexStudioRecipe::new(host("linux", "amd64"), Arc::new(Sources::github()));
+        let new = release(&[&OLD[..], &DESKTOP[..]].concat());
+        let with = r.summary("install", &Map::new(), Some(&new)).join("\n");
+        assert!(with.contains("rpcortex-studio-desktop-linux-x64.AppImage") && with.contains("your apps menu"), "{with}");
+        let without = r.summary("install", &Map::new(), Some(&release(&OLD))).join("\n");
+        assert!(!without.contains("desktop") && !without.contains("apps menu"), "{without}");
+        let mac = RpcortexStudioRecipe::new(host("darwin", "arm64"), Arc::new(Sources::github()));
+        assert!(mac.summary("install", &Map::new(), Some(&new)).iter().any(|l| l.contains("/home/u/Applications")));
+    }
+
+    #[test]
+    fn the_menu_entry_opens_the_desktop_app() {
+        let e = menu_entry("/home/u/.local/share/rpcortex-studio/rpc-studio.AppImage", APP_ID);
+        let lines: Vec<&str> = e.lines().collect();
+        assert_eq!(lines[0], "[Desktop Entry]");
+        for l in ["Type=Application", "Name=RPC Studio", "Exec=\"/home/u/.local/share/rpcortex-studio/rpc-studio.AppImage\"",
+                  "Icon=app.novalabs.rpcstudio", "Terminal=false", "StartupWMClass=rpc-studio"] {
+            assert!(lines.contains(&l), "{l} in\n{e}");
+        }
+        assert!(e.ends_with('\n'));
+        // a home folder with a space, or characters the Exec line reserves
+        assert_eq!(exec_arg("/home/a b/x.AppImage"), "\"/home/a b/x.AppImage\"");
+        assert_eq!(exec_arg("/home/$u/100%/x"), "\"/home/\\\\$u/100%%/x\"");
+        assert_eq!(exec_arg("/a\"b"), "\"/a\\\\\"b\"");
+        // the icon: Studio's mark on a dark tile, as the app's own icon
+        let icon = menu_icon();
+        assert!(ICON.contains("viewBox=\"0 0 256 256\""), "the tile is drawn for a 256-unit icon");
+        assert!(icon.starts_with("<svg") && icon.contains("<rect width=\"256\" height=\"256\" rx=\"56\" fill=\"#0b1020\"/>"));
+        assert!(icon.find("<rect width=\"256\"").unwrap() < icon.find("<polygon").unwrap(), "the tile is under the mark");
+    }
+
+    #[test]
+    fn linux_asks_for_fuse_for_the_appimage() {
+        let fuse_row = |which: &[(&str, &str)]| {
+            let mut h = host("linux", "amd64");
+            h.which_map = Some(which.iter().map(|(k, v)| (k.to_string(), Some(v.to_string()))).collect());
+            let r = RpcortexStudioRecipe::new(h, Arc::new(Sources::github()));
+            r.requirements("install").into_iter().find(|n| n["label"].as_str().unwrap_or("").starts_with("FUSE"))
+        };
+        let missing = fuse_row(&[]).expect("asked");
+        assert_eq!((missing["ok"].as_bool(), missing["blocking"].as_bool()), (Some(false), Some(false)), "never blocks the terminal program");
+        assert_eq!(fuse_row(&[("fusermount3", "/usr/bin/fusermount3")]).unwrap()["ok"], true);
+        assert_eq!(fuse_row(&[("fusermount", "/usr/bin/fusermount")]).unwrap()["ok"], true);
+    }
+
+    #[test]
+    fn removing_takes_only_what_orbits_note_names() {
+        let home = std::env::temp_dir().join(format!("orbit-studio-{}", crate::util::new_id()));
+        let mut h = host("linux", "amd64");
+        h.home = home.clone();
+        let r = RpcortexStudioRecipe::new(h, Arc::new(Sources::github()));
+        assert!(r.ours_outside().is_empty() && !r.has_desktop());
+        std::fs::create_dir_all(r.dir()).unwrap();
+        let entry = r.menu_entry_path();
+        // a note naming something that isn't Studio's is ignored
+        std::fs::write(r.dir().join(MARKER), json!({"version": "1.6.0", "desktop": "rpcortex-studio-desktop-linux-x64.AppImage",
+                                                    "outside": ["/etc/passwd", sv(&entry)]}).to_string()).unwrap();
+        assert_eq!(r.ours_outside(), vec![entry]);
+        assert!(!r.has_desktop(), "named, but not there");
+        std::fs::write(r.desktop_app(), "").unwrap();
+        assert!(r.has_desktop());
+        assert_eq!(r.written_version(), "1.6.0");
+        // a note from before the desktop app (1.5.2)
+        std::fs::write(r.dir().join(MARKER), json!({"version": "1.5.2", "file": "rpcortex-studio-linux-x64"}).to_string()).unwrap();
+        assert!(r.ours_outside().is_empty() && !r.has_desktop());
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

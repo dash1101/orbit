@@ -818,6 +818,18 @@ impl Session {
         Ok(())
     }
 
+    /// Put a whole folder (a Mac app) where it goes, replacing the one there (see `swap_dir`).
+    pub fn replace_dir(&self, src: &Path, dest: &Path) -> Res<()> {
+        if self.dry_run {
+            self.log(&format!("dry run: would put {} at {}", src.display(), dest.display()));
+            return Ok(());
+        }
+        let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        swap_dir(src, dest).map_err(|e| failed(format!("Couldn't put {name} at {}: {e}", dest.display()), ""))?;
+        self.log(&format!("Put {name} at {}", dest.display()));
+        Ok(())
+    }
+
     pub fn symlink(&self, target: &Path, link: &Path) -> Res<()> {
         if self.dry_run {
             self.log(&format!("dry run: would link {} → {}", link.display(), target.display()));
@@ -1037,6 +1049,47 @@ pub fn safe_extract(archive: &Path, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Copy a folder over another one: copied next to it under a hidden name first, then swapped in, so a copy that
+/// fails half-way leaves the old one as it was. A Mac app's folder keeps its .app ending (.RPC Studio-new.app). The ._
+/// files a Mac's tar adds for its own use stay out.
+pub fn swap_dir(src: &Path, dest: &Path) -> std::io::Result<()> {
+    let name = dest.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name.as_str(), ""),
+    };
+    let (new, old) = (dest.with_file_name(format!(".{stem}-new{ext}")), dest.with_file_name(format!(".{stem}-old{ext}")));
+    util::remove_any(&new)?;
+    util::remove_any(&old)?;
+    fn copy(src: &Path, dest: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(dest)?;
+        for e in std::fs::read_dir(src)?.flatten() {
+            if e.file_name().to_string_lossy().starts_with("._") {
+                continue;
+            }
+            let (from, to) = (e.path(), dest.join(e.file_name()));
+            if from.is_dir() { copy(&from, &to)? } else { std::fs::copy(&from, &to).map(|_| ())? }
+        }
+        Ok(())
+    }
+    if let Err(e) = copy(src, &new) {
+        let _ = util::remove_any(&new);
+        return Err(e);
+    }
+    let had = util::exists(dest);
+    if had {
+        std::fs::rename(dest, &old)?;
+    }
+    if let Err(e) = std::fs::rename(&new, dest) {
+        if had {
+            let _ = std::fs::rename(&old, dest);
+        }
+        return Err(e);
+    }
+    let _ = util::remove_any(&old);
+    Ok(())
+}
+
 /// An unknown op (anything but install/uninstall).
 pub fn check_op(op: &str) -> Res<()> {
     if op == "install" || op == "uninstall" { Ok(()) } else { Err(bad("op is install or uninstall")) }
@@ -1053,5 +1106,24 @@ mod tests {
         assert!(inside(base, "/etc/passwd").is_err());
         assert!(inside(base, "C:/Windows/x").is_err());
         assert_eq!(inside(base, "Nova/windows/install.ps1").unwrap(), base.join("Nova").join("windows").join("install.ps1"));
+    }
+
+    #[test]
+    fn a_folder_is_swapped_in_whole() {
+        let base = std::env::temp_dir().join(format!("orbit-swap-{}", util::new_id()));
+        let (src, dest) = (base.join("unpacked").join("RPC Studio.app"), base.join("Applications").join("RPC Studio.app"));
+        std::fs::create_dir_all(src.join("Contents/MacOS")).unwrap();
+        std::fs::write(src.join("Contents/MacOS/rpc-studio"), "new").unwrap();
+        std::fs::write(src.join("Contents/._Info.plist"), "mac metadata").unwrap();
+        std::fs::create_dir_all(dest.join("Contents")).unwrap();
+        std::fs::write(dest.join("Contents/stale"), "old").unwrap();
+        swap_dir(&src, &dest).unwrap();
+        assert_eq!(std::fs::read_to_string(dest.join("Contents/MacOS/rpc-studio")).unwrap(), "new");
+        assert!(!dest.join("Contents/stale").exists(), "an update replaces the app, it doesn't merge into it");
+        assert!(!dest.join("Contents/._Info.plist").exists());
+        let left: Vec<String> = std::fs::read_dir(base.join("Applications")).unwrap().flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, vec!["RPC Studio.app".to_string()]);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 }
