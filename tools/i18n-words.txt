@@ -13,6 +13,7 @@ choose
 close
 confirm
 connected
+connecting
 connection
 copied
 copy

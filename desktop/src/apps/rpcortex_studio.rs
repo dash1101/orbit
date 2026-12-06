@@ -1,7 +1,15 @@
-//! RPCortex Studio on Orbit's side: whether it's installed and a board is plugged in, opening it (the desktop app, RPC
-//! Studio, when Orbit put it here; else the terminal program in a terminal, in Orbit's theme when that is one of the
-//! themes they share), and the terminal program's one setting, the theme, read from and written to its own config.json
-//! ({"theme": "<name>"}; the file holds nothing else). It has no service, port or web page.
+//! RPCortex Studio on Orbit's side: whether it's installed and a board is plugged in; opening it (the desktop app, RPC
+//! Studio, when Orbit put it here, else the terminal program in a terminal; either in Orbit's theme when that is one of
+//! the themes they share); and its settings. It has no service, port or web page.
+//!
+//! Its settings are its own config.json (rpc-tui/config.json in the system's settings folder), a JSON object shared
+//! by the terminal program (which uses only "theme"), RPC Studio (which reads it all at start and again when it
+//! changes) and Orbit. Every writer keeps the keys it doesn't know. Orbit writes these:
+//! - "theme": one of THEMES (absent: the program's default; RPC Studio then follows the system's light or dark).
+//! - "account": the account RPC Studio logs in to a board with ("" or absent: it asks each time; "guest": guest,
+//!   without asking). A name only: Orbit never asks for or keeps a password.
+//! - "reconnect": RPC Studio reconnects at start to the board it used last (true when absent).
+//! - "motion": RPC Studio's animations (true when absent; it always honours the system's reduce-motion setting).
 use super::{field, release_info, with, App, Ctx};
 use crate::recipes::rpcortex_studio::version_said;
 use crate::util::{bad, Res};
@@ -50,7 +58,7 @@ pub fn desktop_app() -> Option<PathBuf> {
     p.exists().then_some(p)
 }
 
-/// Its settings file (only the theme).
+/// Its settings file, shared by both forms and Orbit (see the top of this file).
 pub fn config_path() -> PathBuf {
     let home = crate::config::home();
     let base = if cfg!(windows) {
@@ -61,6 +69,39 @@ pub fn config_path() -> PathBuf {
         env_dir("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config"))
     };
     base.join("rpc-tui").join("config.json")
+}
+
+/// Whether a name can be the account RPC Studio logs in as: 1 to 24 printable ASCII characters, with no space, / or \,
+/// and not "." or "..". Empty means "ask each time".
+pub fn valid_account(name: &str) -> bool {
+    name.is_empty()
+        || (name.len() <= 24 && name != "." && name != ".."
+            && name.chars().all(|c| c.is_ascii_graphic() && c != '/' && c != '\\'))
+}
+
+/// Its settings file with a change from Orbit merged in: every key Orbit knows is checked, and every other key in the
+/// file stays as it is.
+pub fn merge(mut doc: Value, patch: &Map<String, Value>) -> Res<Value> {
+    let m = doc.as_object_mut().ok_or_else(|| bad("its settings file isn't one Orbit can read, so it's left as it is"))?;
+    for (k, v) in patch {
+        match k.as_str() {
+            "theme" => {
+                let t = v.as_str().filter(|t| THEMES.iter().any(|(id, _)| id == t))
+                    .ok_or_else(|| bad("Its own theme: that isn't one of its themes"))?;
+                m.insert(k.clone(), json!(t));
+            }
+            "account" => {
+                let a = v.as_str().map(str::trim).filter(|a| valid_account(a))
+                    .ok_or_else(|| bad("Log in as: up to 24 letters, digits or symbols, without spaces or slashes"))?;
+                m.insert(k.clone(), json!(a));
+            }
+            "reconnect" | "motion" => {
+                m.insert(k.clone(), json!(v.as_bool().ok_or_else(|| bad(format!("{k}: expected on/off")))?));
+            }
+            _ => {}
+        }
+    }
+    Ok(doc)
 }
 
 /// The board's serial ports present now (Linux: /dev/ttyACM*; macOS: /dev/cu.usbmodem*). Windows: not looked at.
@@ -82,9 +123,9 @@ impl RpcortexStudio {
         RpcortexStudio { ctx, version: Mutex::new(String::new()) }
     }
 
-    fn theme(&self) -> String {
-        std::fs::read_to_string(config_path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| v["theme"].as_str().map(String::from)).unwrap_or_default()
+    /// Its settings file as it is now (Null when there is none, or it can't be read).
+    fn doc(&self) -> Value {
+        std::fs::read_to_string(config_path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(Value::Null)
     }
 
     /// The theme to open it in: Orbit's own, when "follow Orbit's theme" is on and Orbit's is one of its themes.
@@ -147,8 +188,10 @@ impl App for RpcortexStudio {
         "open".into()
     }
     fn own_settings(&self) -> Option<Value> {
-        let label = if desktop_app().is_some() { "open RPC Studio" } else { "open RPCortex Studio" };
-        Some(json!({"id": "open", "label": label, "help": "Its theme can be changed inside it too."}))
+        if desktop_app().is_some() {
+            return Some(json!({"id": "open", "label": "open RPC Studio", "help": "The same settings are in RPC Studio's own Settings page."}));
+        }
+        Some(json!({"id": "open", "label": "open RPCortex Studio", "help": "Its theme can be changed inside it too."}))
     }
     fn forget_found(&self) {
         self.version.lock().unwrap().clear(); // an update: ask the new program
@@ -170,8 +213,15 @@ impl App for RpcortexStudio {
             facts.push(json!(["board", found.join(", ")]));
             ("ok", if found.len() == 1 { "Ready · a board is plugged in".to_string() } else { format!("Ready · {} boards plugged in", found.len()) })
         };
-        let t = self.theme();
+        let doc = self.doc();
+        let t = doc["theme"].as_str().unwrap_or("").to_string();
         facts.push(json!(["theme", if t.is_empty() { "its default".to_string() } else { t }]));
+        if desktop_app().is_some() {
+            let account = doc["account"].as_str().unwrap_or("").to_string();
+            facts.push(json!(["logs in as", if account.is_empty() { "asks each time".to_string() } else { account }]));
+            let again = doc["reconnect"].as_bool().unwrap_or(true);
+            facts.push(json!(["at start", if again { "reconnects to the last board" } else { "waits for you to choose a board" }]));
+        }
         let mut s = json!({"state": state, "headline": headline, "version": v, "facts": facts});
         if let Some(rel) = release_info(self, &v, false) {
             s["update"] = rel;
@@ -180,26 +230,47 @@ impl App for RpcortexStudio {
     }
 
     fn settings(&self) -> Vec<Value> {
-        let cur = self.theme();
+        let doc = self.doc();
+        let cur = doc["theme"].as_str().unwrap_or("").to_string();
         let options: Vec<Value> = THEMES.iter().map(|(id, label)| json!([id, label])).collect();
         let follow = self.hub().get("followTheme").and_then(|v| v.as_bool()).unwrap_or(true);
-        vec![json!({"title": "look", "fields": [
+        let desktop = desktop_app().is_some();
+        let mut look = vec![
             with(field("followTheme", "Open it in Orbit's theme", "bool", json!(follow), "hub"),
-                 json!({"help": "When Orbit's theme is one RPCortex Studio has too (all the built-in ones), the terminal program opens in it."})),
+                 json!({"help": "When Orbit's theme is one RPCortex Studio has too (all the built-in ones), RPC Studio and the terminal program open in it."})),
             with(field("theme", "Its own theme", "choice", json!(if cur.is_empty() { "tui".to_string() } else { cur }), "app"),
-                 json!({"options": options, "help": "Used when it isn't opened in Orbit's theme. Kept in its own settings file."})),
-        ]})]
+                 json!({"options": options, "help": "Used by RPC Studio and the terminal program when they aren't opened in Orbit's theme. An open RPC Studio changes at once."})),
+        ];
+        if !desktop {
+            return vec![json!({"title": "look", "fields": look})];
+        }
+        look.push(with(field("motion", "Animations in RPC Studio", "bool", json!(doc["motion"].as_bool().unwrap_or(true)), "app"),
+                       json!({"help": "It leaves them out anyway when your system asks for less motion."})));
+        let account = doc["account"].as_str().unwrap_or("").to_string();
+        vec![
+            json!({"title": "look", "fields": look}),
+            json!({"title": "connecting", "fields": [
+                with(field("account", "Log in as", "text", json!(account), "app"),
+                     json!({"maxLen": 24, "pattern": "[!-.0-\\[\\]-~]{1,24}", "patternHelp": "up to 24 letters, digits or symbols, without spaces or slashes",
+                            "help": "The account RPC Studio logs in to your board with, and suggests when pairing one over Wi-Fi. Leave it empty to be asked each time; guest logs in as guest without asking. Your password is never kept here."})),
+                with(field("reconnect", "Reconnect to the last board when it opens", "bool", json!(doc["reconnect"].as_bool().unwrap_or(true)), "app"),
+                     json!({"help": "By cable or over Wi-Fi, whichever it used last."})),
+            ]}),
+        ]
     }
 
     fn apply_app_settings(&self, patch: Map<String, Value>) -> Res<()> {
-        let Some(t) = patch.get("theme").and_then(|v| v.as_str()) else { return Ok(()) };
+        let path = config_path();
+        // a file that is there but isn't a JSON object (half written, or not its own) is left alone
+        let doc = match std::fs::read_to_string(&path) {
+            Ok(x) => serde_json::from_str::<Value>(&x).ok().filter(|v| v.is_object())
+                .ok_or_else(|| bad(format!("{} isn't a settings file Orbit can read, so it's left as it is", path.display())))?,
+            Err(_) => json!({}),
+        };
+        let doc = merge(doc, &patch)?; // checked even in a dry run
         if self.ctx.dry_run() {
             return Ok(());
         }
-        let path = config_path();
-        let mut doc = std::fs::read_to_string(&path).ok().and_then(|x| serde_json::from_str::<Value>(&x).ok())
-            .filter(|v| v.is_object()).unwrap_or_else(|| json!({}));
-        doc["theme"] = json!(t);
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d).map_err(|e| bad(format!("Couldn't write {}: {e}", d.display())))?;
         }
@@ -228,7 +299,14 @@ impl App for RpcortexStudio {
             "open" if desktop_app().is_some() => {
                 let app = desktop_app().unwrap_or_default().to_string_lossy().into_owned();
                 // a Mac app is opened the way the Finder opens it; elsewhere it is the program itself
-                let argv = if cfg!(target_os = "macos") { vec!["open".to_string(), app] } else { vec![app] };
+                let mut argv = if cfg!(target_os = "macos") { vec!["open".to_string(), app] } else { vec![app] };
+                // in Orbit's theme (its settings file wins once it changes while RPC Studio runs)
+                if let Some(t) = self.launch_theme() {
+                    if cfg!(target_os = "macos") {
+                        argv.push("--args".into());
+                    }
+                    argv.extend(["--theme".into(), t]);
+                }
                 if self.ctx.dry_run() {
                     return Ok(json!({"ok": true, "message": format!("dry run: would open {}", argv.join(" "))}));
                 }
@@ -264,5 +342,38 @@ mod tests {
             assert!(ids.contains(&t), "{t}");
         }
         assert!(config_path().ends_with("rpc-tui/config.json") || config_path().ends_with("rpc-tui\\config.json"));
+    }
+
+    #[test]
+    fn account_names() {
+        for ok in ["", "guest", "dash", "a", "x.y-z_1", "!#$%&'()*+,-.:;<=>", "?@[]^_`{|}~", "abcdefghijklmnopqrstuvwx"] {
+            assert!(valid_account(ok), "{ok:?}");
+        }
+        for no in [".", "..", "a b", "a/b", "a\\b", "abcdefghijklmnopqrstuvwxy", "naïve", "tab\t", "new\nline"] {
+            assert!(!valid_account(no), "{no:?}");
+        }
+        // the field's pattern says the same (empty is allowed by the field itself)
+        let f = json!({"label": "Log in as", "type": "text", "maxLen": 24, "pattern": "[!-.0-\\[\\]-~]{1,24}"});
+        for (v, ok) in [("guest", true), ("a/b", false), ("a\\b", false), ("x y", false), ("~[]", true)] {
+            assert_eq!(super::super::coerce(&f, &json!(v)).is_ok(), ok, "{v}");
+        }
+    }
+
+    #[test]
+    fn orbit_merges_its_settings_and_keeps_the_rest() {
+        let doc = json!({"theme": "amber", "window": {"w": 900}, "lastBoard": "/dev/ttyACM0"});
+        let patch = |v: Value| v.as_object().unwrap().clone();
+        let out = merge(doc.clone(), &patch(json!({"account": " guest ", "reconnect": false, "motion": false, "theme": "paper"}))).unwrap();
+        assert_eq!(out, json!({"theme": "paper", "window": {"w": 900}, "lastBoard": "/dev/ttyACM0", "account": "guest",
+                               "reconnect": false, "motion": false}));
+        assert_eq!(merge(json!({}), &patch(json!({"account": ""}))).unwrap(), json!({"account": ""}));
+        // refused, and nothing else changed by the refusal
+        assert!(merge(doc.clone(), &patch(json!({"theme": "auto"}))).is_err(), "never a value it doesn't have");
+        assert!(merge(doc.clone(), &patch(json!({"account": ".."}))).is_err());
+        assert!(merge(doc.clone(), &patch(json!({"account": "a/b"}))).is_err());
+        assert!(merge(doc.clone(), &patch(json!({"reconnect": "yes"}))).is_err());
+        assert!(merge(json!([1, 2]), &patch(json!({"motion": true}))).is_err(), "a file that isn't an object is left alone");
+        // a key Orbit doesn't know isn't written
+        assert_eq!(merge(json!({}), &patch(json!({"password": "x"}))).unwrap(), json!({}));
     }
 }

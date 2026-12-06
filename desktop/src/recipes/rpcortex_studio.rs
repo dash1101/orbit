@@ -200,7 +200,7 @@ impl RpcortexStudioRecipe {
         self.h().start_menu().join("RPCortex Studio.lnk")
     }
 
-    /// Its settings (only the theme): rpc-tui/config.json in the system's settings folder.
+    /// Its settings (theme, account and so on, shared by both forms): rpc-tui/config.json in the system's settings folder.
     pub fn config_dir(&self) -> PathBuf {
         self.h().config_home().join("rpc-tui")
     }
@@ -474,7 +474,7 @@ impl Recipe for RpcortexStudioRecipe {
     fn options(&self, op: &str) -> Vec<Value> {
         if op == "uninstall" {
             return vec![option("purge", "Also delete its settings", "bool", json!(false),
-                               &format!("Its settings (the theme) are in {}. Leave this off to keep them.", self.config_dir().display()))];
+                               &format!("Its settings (theme, account and so on) are in {}. Leave this off to keep them.", self.config_dir().display()))];
         }
         if self.h().system == "windows" {
             return vec![];
