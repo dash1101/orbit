@@ -78,13 +78,14 @@ pub fn exec_arg(p: &str) -> String {
     q.replace('\\', "\\\\").replace('%', "%%")
 }
 
-/// The desktop app's apps-menu entry. GTK names its window after the program (rpc-studio), since the app leaves
-/// its GTK app id off: StartupWMClass ties the window to this entry, so the dock shows its name and icon.
+/// The desktop app's apps-menu entry. The app sets its GTK program name to its app id, so its window's Wayland app id
+/// and X11 WM_CLASS are app.novalabs.rpcstudio, the name of this entry's file: StartupWMClass says so too, and the dock
+/// and title bar show its name and icon.
 pub fn menu_entry(app: &str, icon: &str) -> String {
     ["[Desktop Entry]".to_string(), "Type=Application".into(), "Name=RPC Studio".into(), "GenericName=RPCortex device tool".into(),
      "Comment=Drive an RPCortex board from the computer: files, packages, firmware, logs and a terminal".into(),
      format!("Exec={}", exec_arg(app)), format!("Icon={icon}"), "Terminal=false".into(), "Categories=Development;Electronics;".into(),
-     "Keywords=RPCortex;rpc;serial;board;".into(), "StartupWMClass=rpc-studio".into(), String::new()].join("\n")
+     "Keywords=RPCortex;rpc;serial;board;".into(), format!("StartupWMClass={APP_ID}"), String::new()].join("\n")
 }
 
 /// "rpcortex-studio 1.0.0" → "1.0.0".
@@ -673,7 +674,7 @@ mod tests {
         let lines: Vec<&str> = e.lines().collect();
         assert_eq!(lines[0], "[Desktop Entry]");
         for l in ["Type=Application", "Name=RPC Studio", "Exec=\"/home/u/.local/share/rpcortex-studio/rpc-studio.AppImage\"",
-                  "Icon=app.novalabs.rpcstudio", "Terminal=false", "StartupWMClass=rpc-studio"] {
+                  "Icon=app.novalabs.rpcstudio", "Terminal=false", "StartupWMClass=app.novalabs.rpcstudio"] {
             assert!(lines.contains(&l), "{l} in\n{e}");
         }
         assert!(e.ends_with('\n'));
