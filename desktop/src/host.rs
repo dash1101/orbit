@@ -6,6 +6,14 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// The login shell's PATH as last asked: (when, shell, PATH).
+static LOGIN_PATH: std::sync::Mutex<Option<(std::time::Instant, String, String)>> = std::sync::Mutex::new(None);
+
+/// Ask the login shell again next time (after an install changed what it may say).
+pub fn forget_login_path() {
+    *LOGIN_PATH.lock().unwrap() = None;
+}
+
 #[derive(Clone)]
 pub struct Host {
     pub system: String, // linux | darwin | windows
@@ -15,6 +23,7 @@ pub struct Host {
     pub which_map: Option<HashMap<String, Option<String>>>, // tests: {name: path}
     pub systemd: Option<bool>,
     pub distro_name: Option<String>,
+    pub login_path: Option<String>, // tests: the PATH a login shell gets
 }
 
 pub fn system_name(system: &str) -> String {
@@ -43,6 +52,7 @@ impl Host {
             which_map: None,
             systemd: None,
             distro_name: None,
+            login_path: None,
         }
     }
 
@@ -141,6 +151,45 @@ impl Host {
 
     pub fn bin_dir(&self) -> PathBuf {
         self.home.join(".local").join("bin")
+    }
+
+    /// The user's shell ($SHELL), or sh.
+    pub fn shell(&self) -> String {
+        self.env.get("SHELL").filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| "/bin/sh".into())
+    }
+
+    /// The PATH a fresh login shell gets (Linux and macOS): what terminals get after the next login, which can differ
+    /// from Orbit's own. Asked of the user's shell with a short timeout, at most every half hour (a profile may start
+    /// things, such as an ssh-agent); Orbit's own PATH when the shell doesn't say.
+    pub fn login_path(&self) -> String {
+        if let Some(p) = &self.login_path {
+            return p.clone();
+        }
+        let own = self.env.get("PATH").cloned().unwrap_or_default();
+        if self.system == "windows" {
+            return own;
+        }
+        let shell = self.shell();
+        if let Some((at, sh, p)) = LOGIN_PATH.lock().unwrap().as_ref() {
+            if *sh == shell && at.elapsed() < Duration::from_secs(1800) {
+                return p.clone();
+            }
+        }
+        let argv = [shell.clone(), "-lc".into(), "printf '@orbit-path@%s@orbit-path@' \"$PATH\"".into()];
+        let (rc, out) = crate::runner::run_capture(&argv, Duration::from_secs(3), true);
+        let found = if rc == 0 { crate::userpath::between_markers(&out) } else { None };
+        let p = found.unwrap_or(own);
+        // kept either way: a shell that doesn't answer isn't asked again at every look
+        *LOGIN_PATH.lock().unwrap() = Some((std::time::Instant::now(), shell, p.clone()));
+        p
+    }
+
+    /// The login shell's profile file, where a line that puts ~/.local/bin on the PATH goes (see userpath).
+    pub fn profile_file(&self) -> PathBuf {
+        let zdotdir = self.env_path("ZDOTDIR");
+        // fish reads $XDG_CONFIG_HOME or ~/.config on a Mac too
+        let fish = self.env_path("XDG_CONFIG_HOME").unwrap_or_else(|| self.home.join(".config"));
+        crate::userpath::profile_for(&self.shell(), &self.home, zdotdir.as_deref(), &fish, &|p| p.exists())
     }
 
     pub fn start_menu(&self) -> PathBuf {

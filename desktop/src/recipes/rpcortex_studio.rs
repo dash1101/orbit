@@ -11,12 +11,16 @@
 //!   go in ~/.local/bin. Releases before 1.6.0 have only this, and get what they always did, with a Start-menu entry
 //!   for it on Windows.
 //!
+//! When nothing puts ~/.local/bin on the PATH that terminals get, Orbit offers to add one line to the login shell's
+//! profile (see userpath.rs), and its last screen says what terminals find and when.
+//!
 //! Every file is checked against the release's SHA256SUMS. Orbit's note in Studio's folder (orbit-install.json) says
 //! which version it put there, and which of its files live outside that folder, so removing it takes exactly those.
 use crate::engine::Session;
 use crate::engine::Sources;
 use crate::host::Host;
 use crate::recipe::{need, option, step, Recipe, RecipeBase, StepDef};
+use crate::userpath::{self, State};
 use crate::util::{self, failed, Res};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -86,6 +90,12 @@ pub fn menu_entry(app: &str, icon: &str) -> String {
      "Comment=Drive an RPCortex board from the computer: files, packages, firmware, logs and a terminal".into(),
      format!("Exec={}", exec_arg(app)), format!("Icon={icon}"), "Terminal=false".into(), "Categories=Development;Electronics;".into(),
      "Keywords=RPCortex;rpc;serial;board;".into(), format!("StartupWMClass={APP_ID}"), String::new()].join("\n")
+}
+
+/// What terminals do when the login adds ~/.local/bin but this login started before the folder was there.
+pub fn next_login_note(cmd: &str) -> String {
+    format!("Terminals find the {cmd} command once you log out and back in, as ~/.local/bin is newer than this login. Until then, \
+             type ~/.local/bin/{cmd}.")
 }
 
 /// "rpcortex-studio 1.0.0" → "1.0.0".
@@ -227,6 +237,60 @@ impl RpcortexStudioRecipe {
         (rc == 0 && out.split_whitespace().any(|g| g == group), group)
     }
 
+    /// Linux and macOS: whether terminals find its commands in ~/.local/bin, and the profile that would add it there.
+    fn path(&self) -> Option<userpath::Found> {
+        (self.h().system != "windows").then(|| userpath::look(self.h()))
+    }
+
+    /// Add the line that puts ~/.local/bin on the PATH to the login shell's profile, unless it's there already. A
+    /// profile that is a link (a dotfiles folder) is changed where it lives. Never fails the install: when it can't,
+    /// the last screen says which line to add.
+    fn add_to_path(&self, s: &mut Session, file: &std::path::Path) {
+        let target = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+        let text = match std::fs::read_to_string(&target) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return s.log(&format!("Couldn't read {}: {e}", target.display())),
+        };
+        let Some(new) = userpath::with_line(&text, userpath::is_fish(file)) else {
+            return s.log(&format!("{} already puts ~/.local/bin on the PATH", file.display()));
+        };
+        #[cfg(unix)]
+        let mode = std::fs::metadata(&target).ok().map(|m| std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o7777);
+        #[cfg(not(unix))]
+        let mode = None;
+        match s.write_file(&target, &new, mode) {
+            Ok(()) => {
+                s.vars.insert("pathAdded".into(), json!(sv(file)));
+            }
+            Err(e) => s.log(&e.to_string()),
+        }
+    }
+
+    /// The last screen's word on the commands (Linux and macOS): (what to know, a line to add or "").
+    fn path_note(&self, sess: &Session, opts: &Map<String, Value>) -> Option<(String, String)> {
+        if self.h().system == "windows" {
+            return None;
+        }
+        let cmd = if opts.get("rpc").and_then(|v| v.as_bool()).unwrap_or(true) { "rpc" } else { "rpcortex-studio" };
+        let home = &self.h().home;
+        let added = sess.var_str("pathAdded");
+        if !added.is_empty() {
+            let file = userpath::tilde(std::path::Path::new(&added), home);
+            return Some((format!("Orbit added ~/.local/bin to your PATH in {file}. Log out and back in, or open a new login shell, \
+                                  and terminals find the {cmd} command."), String::new()));
+        }
+        crate::host::forget_login_path(); // the folder may be new: the login shell may say otherwise now
+        let found = self.path()?;
+        match found.state {
+            State::OnPath => None,
+            State::NextLogin => Some((next_login_note(cmd), String::new())),
+            State::Missing => Some((format!("Terminals won't find the {cmd} command until ~/.local/bin is on your PATH. Add this line to \
+                                             {}, then log out and back in:", userpath::tilde(&found.profile, home)),
+                                    userpath::manual_line(found.fish()).to_string())),
+        }
+    }
+
     // ---- steps -----------------------------------------------------------------------------------
     fn find(&self, s: &mut Session) -> Res<bool> {
         let name = self.asset_name().ok_or_else(|| failed("RPCortex Studio has no program for this computer.", ""))?;
@@ -332,6 +396,10 @@ impl RpcortexStudioRecipe {
             s.symlink(&self.exe(), &rpc)?;
         } else if std::fs::read_link(&rpc).map(|t| t == self.exe()).unwrap_or(false) {
             s.remove(&[rpc])?; // turned off: only Orbit's own link goes
+        }
+        if s.opt_bool("path", false) {
+            // offered only when nothing adds ~/.local/bin; the profile's text is looked at again before it changes
+            self.add_to_path(s, &self.h().profile_file());
         }
         Ok(true)
     }
@@ -479,8 +547,15 @@ impl Recipe for RpcortexStudioRecipe {
         if self.h().system == "windows" {
             return vec![];
         }
-        vec![option("rpc", "Also the rpc command", "bool", json!(true),
-                    "The same program under the name rpc, the command-line tool (`rpc exec \"ver\"` …). Never replaces an rpc that isn't RPCortex Studio's.")]
+        let mut out = vec![option("rpc", "Also the rpc command", "bool", json!(true),
+                                  "The same program under the name rpc, the command-line tool (`rpc exec \"ver\"` …). Never replaces an rpc that isn't RPCortex Studio's.")];
+        // only when nothing puts ~/.local/bin on the PATH that terminals get (a profile that adds it isn't touched)
+        if let Some(found) = self.path().filter(|f| f.state == State::Missing) {
+            let file = userpath::tilde(&found.profile, &self.h().home);
+            out.push(option("path", "Put ~/.local/bin on your PATH", "bool", json!(true),
+                            &format!("Terminals won't find its commands until ~/.local/bin is on your PATH. Orbit adds one line for it to {file}.")));
+        }
+        out
     }
 
     fn assets(&self, rel: &Value) -> Vec<String> {
@@ -536,6 +611,10 @@ impl Recipe for RpcortexStudioRecipe {
         } else {
             out.push("Add the rpcortex-studio command (in ~/.local/bin)".into());
         }
+        if opts.get("path").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let file = userpath::tilde(&self.h().profile_file(), &self.h().home);
+            out.push(format!("Put ~/.local/bin on your PATH: one line in {file}"));
+        }
         out.push("Check that the terminal program starts and says its version".into());
         out
     }
@@ -574,7 +653,12 @@ impl Recipe for RpcortexStudioRecipe {
             "Plug in your RPCortex board, then open RPC Studio: it finds the board by itself and opens in a window of its own."
         };
         let next = vec![json!({"id": "app", "label": "open in orbit", "kind": "app", "app": self.id(), "primary": true})];
-        json!({"headline": if first { "RPCortex Studio is installed." } else { "RPCortex Studio is updated." }, "body": body, "next": next})
+        let mut out = json!({"headline": if first { "RPCortex Studio is installed." } else { "RPCortex Studio is updated." }, "body": body, "next": next});
+        if let Some((note, code)) = self.path_note(sess, opts) {
+            out["note"] = json!(note);
+            out["code"] = json!(code);
+        }
+        out
     }
 }
 
@@ -588,7 +672,156 @@ mod tests {
         h.arch = arch.into();
         h.home = PathBuf::from("/home/u");
         h.env.clear();
+        h.login_path = Some("/usr/bin:/bin".into()); // never the real login shell
         h
+    }
+
+    // The PATH is looked at on Linux and macOS only: these run there (a Windows folder has a colon in it).
+
+    /// A Linux computer with a scratch home folder, a shell, and the PATH of this session and of a fresh login.
+    #[cfg(unix)]
+    fn scratch(shell: &str, session: &str, login: &str) -> (RpcortexStudioRecipe, PathBuf) {
+        let home = std::env::temp_dir().join(format!("orbit-studio-path-{}", crate::util::new_id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let mut h = host("linux", "amd64");
+        h.home = home.clone();
+        let bin = home.join(".local/bin").display().to_string();
+        let fill = |p: &str| p.replace("BIN", &bin);
+        h.env.insert("SHELL".into(), shell.into());
+        h.env.insert("PATH".into(), fill(session));
+        h.login_path = Some(fill(login));
+        (RpcortexStudioRecipe::new(h, Arc::new(Sources::github())), home)
+    }
+
+    #[cfg(unix)]
+    const DEBIAN: &str = "if [ -d \"$HOME/.local/bin\" ] ; then\n    PATH=\"$HOME/.local/bin:$PATH\"\nfi\n";
+
+    #[cfg(unix)]
+    fn opts(kv: &[(&str, bool)]) -> Map<String, Value> {
+        kv.iter().map(|(k, v)| (k.to_string(), json!(v))).collect()
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_path_option_is_offered_only_when_nothing_adds_it() {
+        let offered = |r: &RpcortexStudioRecipe| r.options("install").into_iter().find(|o| o["key"] == "path");
+        // nothing adds it: offered, on, naming the file
+        let (r, home) = scratch("/bin/bash", "/usr/bin:/bin", "/usr/bin:/bin");
+        let o = offered(&r).expect("offered");
+        assert_eq!(o["value"], true);
+        assert!(o["help"].as_str().unwrap().contains("~/.profile"), "{o}");
+        let on = r.summary("install", &opts(&[("path", true)]), None).join("\n");
+        assert!(on.contains("Put ~/.local/bin on your PATH: one line in ~/.profile"), "{on}");
+        let off = r.summary("install", &opts(&[("path", false)]), None).join("\n");
+        assert!(!off.contains("PATH"), "{off}");
+        // bash reads ~/.bash_profile first when there is one
+        std::fs::write(home.join(".bash_profile"), "export EDITOR=vi\n").unwrap();
+        assert!(offered(&r).unwrap()["help"].as_str().unwrap().contains("~/.bash_profile"));
+        assert!(r.options("uninstall").iter().all(|o| o["key"] != "path"));
+        // the profile adds it (Debian's stock one), even before the folder exists: not offered
+        std::fs::write(home.join(".bash_profile"), DEBIAN).unwrap();
+        assert!(offered(&r).is_none());
+        std::fs::remove_dir_all(&home).unwrap();
+        // on the PATH already
+        let (r, home) = scratch("/usr/bin/zsh", "BIN:/usr/bin", "/usr/bin:BIN/");
+        assert!(offered(&r).is_none());
+        std::fs::remove_dir_all(&home).unwrap();
+        // the login shell decides, not Orbit's own PATH
+        let (r, home) = scratch("/usr/bin/zsh", "BIN:/usr/bin", "/usr/bin");
+        assert!(offered(&r).unwrap()["help"].as_str().unwrap().contains("~/.zprofile"));
+        std::fs::remove_dir_all(&home).unwrap();
+        // Windows has no commands in ~/.local/bin
+        assert!(RpcortexStudioRecipe::new(host("windows", "amd64"), Arc::new(Sources::github())).options("install").is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_last_screen_says_what_terminals_find() {
+        let note = |r: &RpcortexStudioRecipe, s: &Session, o: &Map<String, Value>| {
+            let f = r.finish(s, "install", o);
+            (f["note"].as_str().unwrap_or("").to_string(), f["code"].as_str().unwrap_or("").to_string())
+        };
+        // on the PATH: nothing to say
+        let (r, home) = scratch("/bin/bash", "/usr/bin:BIN", "BIN:/usr/bin");
+        let s = Session::for_test(r.h().clone(), false);
+        assert_eq!(note(&r, &s, &Map::new()), (String::new(), String::new()));
+        std::fs::remove_dir_all(&home).unwrap();
+        // the login adds it, but this one started before the folder existed
+        let (r, home) = scratch("/bin/bash", "/usr/bin", "BIN:/usr/bin");
+        std::fs::write(home.join(".profile"), DEBIAN).unwrap();
+        let s = Session::for_test(r.h().clone(), false);
+        let (n, code) = note(&r, &s, &Map::new());
+        assert!(n.contains("rpc command once you log out and back in") && n.contains("~/.local/bin/rpc."), "{n}");
+        assert!(code.is_empty());
+        std::fs::remove_dir_all(&home).unwrap();
+        // nothing adds it and it wasn't chosen: which line, in which file
+        let (r, home) = scratch("/bin/bash", "/usr/bin", "/usr/bin");
+        let s = Session::for_test(r.h().clone(), false);
+        let (n, code) = note(&r, &s, &opts(&[("rpc", false), ("path", false)]));
+        assert!(n.contains("the rpcortex-studio command") && n.contains("Add this line to ~/.profile"), "{n}");
+        assert_eq!(code, "export PATH=\"$HOME/.local/bin:$PATH\"");
+        // Orbit added it
+        let mut s = Session::for_test(r.h().clone(), false);
+        s.vars.insert("pathAdded".into(), json!(sv(&home.join(".profile"))));
+        let (n, code) = note(&r, &s, &opts(&[("path", true)]));
+        assert!(n.starts_with("Orbit added ~/.local/bin to your PATH in ~/.profile.") && n.contains("Log out and back in"), "{n}");
+        assert!(code.is_empty());
+        std::fs::remove_dir_all(&home).unwrap();
+        // fish: its own small file, and its own line
+        let (r, home) = scratch("/usr/bin/fish", "/usr/bin", "/usr/bin");
+        let s = Session::for_test(r.h().clone(), false);
+        let (n, code) = note(&r, &s, &Map::new());
+        assert!(n.contains("~/.config/fish/conf.d/orbit-local-bin.fish"), "{n}");
+        assert_eq!(code, "set -gx PATH $HOME/.local/bin $PATH");
+        std::fs::remove_dir_all(&home).unwrap();
+        // Windows: nothing
+        let w = RpcortexStudioRecipe::new(host("windows", "amd64"), Arc::new(Sources::github()));
+        assert!(w.finish(&Session::for_test(w.h().clone(), false), "install", &Map::new()).get("note").is_none());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_line_goes_into_the_profile_once() {
+        let (r, home) = scratch("/bin/bash", "/usr/bin", "/usr/bin");
+        let profile = home.join(".profile");
+        std::fs::write(&profile, "export EDITOR=vi").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&profile, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        // a dry run changes nothing (and the last screen still says what it would have done)
+        let mut dry = Session::for_test(r.h().clone(), true);
+        r.add_to_path(&mut dry, &profile);
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), "export EDITOR=vi");
+        assert_eq!(dry.var_str("pathAdded"), sv(&profile));
+        let mut s = Session::for_test(r.h().clone(), false);
+        r.add_to_path(&mut s, &profile);
+        let once = std::fs::read_to_string(&profile).unwrap();
+        assert!(once.starts_with("export EDITOR=vi\n\n# Added by Orbit") && once.ends_with(&format!("{}\n", userpath::POSIX_LINE)), "{once}");
+        assert_eq!(s.var_str("pathAdded"), sv(&profile));
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&profile).unwrap().permissions()) & 0o777, 0o600);
+        // twice: nothing more
+        let mut again = Session::for_test(r.h().clone(), false);
+        r.add_to_path(&mut again, &profile);
+        assert_eq!(std::fs::read_to_string(&profile).unwrap(), once);
+        assert_eq!(again.var_str("pathAdded"), "");
+        // and from then on, terminals get it at the next login: the option isn't offered again
+        assert!(r.options("install").iter().all(|o| o["key"] != "path"));
+        // a profile kept elsewhere and linked (a dotfiles folder) stays a link
+        #[cfg(unix)]
+        {
+            let real = home.join("dotfiles-profile");
+            std::fs::write(&real, "umask 022\n").unwrap();
+            std::fs::remove_file(&profile).unwrap();
+            std::os::unix::fs::symlink(&real, &profile).unwrap();
+            r.add_to_path(&mut Session::for_test(r.h().clone(), false), &profile);
+            assert!(std::fs::symlink_metadata(&profile).unwrap().file_type().is_symlink());
+            assert!(userpath::adds_local_bin(&std::fs::read_to_string(&real).unwrap()));
+        }
+        // fish's file is made, folder and all
+        let fish = home.join(".config/fish/conf.d/orbit-local-bin.fish");
+        r.add_to_path(&mut Session::for_test(r.h().clone(), false), &fish);
+        assert!(std::fs::read_to_string(&fish).unwrap().ends_with(&format!("{}\n", userpath::FISH_LINE)));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

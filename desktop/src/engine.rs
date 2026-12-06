@@ -1127,3 +1127,14 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 }
+
+// After the tests: Orbit's text finder reads each file only up to its first test section.
+#[cfg(test)]
+impl Session {
+    /// A session for a recipe's unit tests: no steps, no downloads.
+    pub fn for_test(host: Host, dry_run: bool) -> Session {
+        let job = Arc::new(Job::new("test", "Test", "install", "Test", &[], dry_run));
+        Session { job, host, sources: Arc::new(Sources::github()), dry_run, pace: 0.0, vars: Map::new(), sha: HashMap::new(), tmp: None,
+                  spawn: Arc::new(|_: &[String]| true) }
+    }
+}

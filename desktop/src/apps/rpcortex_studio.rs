@@ -1,6 +1,6 @@
-//! RPCortex Studio on Orbit's side: whether it's installed and a board is plugged in; opening it (the desktop app, RPC
-//! Studio, when Orbit put it here, else the terminal program in a terminal; either in Orbit's theme when that is one of
-//! the themes they share); and its settings. It has no service, port or web page.
+//! RPCortex Studio on Orbit's side: whether it's installed, a board is plugged in and terminals find its commands;
+//! opening it (the desktop app, RPC Studio, when Orbit put it here, else the terminal program in a terminal; either in
+//! Orbit's theme when that is one of the themes they share); and its settings. It has no service, port or web page.
 //!
 //! Its settings are its own config.json (rpc-tui/config.json in the system's settings folder), a JSON object shared
 //! by the terminal program (which uses only "theme"), RPC Studio (which reads it all at start and again when it
@@ -11,7 +11,8 @@
 //! - "reconnect": RPC Studio reconnects at start to the board it used last (true when absent).
 //! - "motion": RPC Studio's animations (true when absent; it always honours the system's reduce-motion setting).
 use super::{field, release_info, with, App, Ctx};
-use crate::recipes::rpcortex_studio::version_said;
+use crate::recipes::rpcortex_studio::{next_login_note, version_said};
+use crate::userpath::{self, State};
 use crate::util::{bad, Res};
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
@@ -195,6 +196,7 @@ impl App for RpcortexStudio {
     }
     fn forget_found(&self) {
         self.version.lock().unwrap().clear(); // an update: ask the new program
+        crate::host::forget_login_path(); // and the login shell, which may find its commands now
     }
 
     fn status(&self) -> Value {
@@ -222,7 +224,32 @@ impl App for RpcortexStudio {
             let again = doc["reconnect"].as_bool().unwrap_or(true);
             facts.push(json!(["at start", if again { "reconnects to the last board" } else { "waits for you to choose a board" }]));
         }
+        // the commands in ~/.local/bin, and whether terminals find them
+        let mut detail = String::new();
+        if !cfg!(windows) {
+            let h = crate::host::Host::real();
+            let rpc = std::fs::read_link(h.bin_dir().join("rpc")).map(|t| t == exe()).unwrap_or(false);
+            let cmd = if rpc { "rpc" } else { "rpcortex-studio" };
+            let found = userpath::look(&h);
+            match found.state {
+                State::OnPath => facts.push(json!(["commands", if rpc { "rpcortex-studio and rpc, on your PATH" } else { "rpcortex-studio, on your PATH" }])),
+                State::NextLogin => {
+                    facts.push(json!(["commands", "on your PATH after you log in again", "warn"]));
+                    detail = next_login_note(cmd);
+                }
+                State::Missing => {
+                    facts.push(json!(["commands", "not on your PATH", "warn"]));
+                    let file = userpath::tilde(&found.profile, &h.home);
+                    let say = format!("Terminals won't find the {cmd} command until ~/.local/bin is on your PATH. Reinstall it from Orbit \
+                                       to have that done, or add this line to {file}:");
+                    detail = format!("{say} `{}`", userpath::manual_line(found.fish()));
+                }
+            }
+        }
         let mut s = json!({"state": state, "headline": headline, "version": v, "facts": facts});
+        if !detail.is_empty() {
+            s["detail"] = json!(detail);
+        }
         if let Some(rel) = release_info(self, &v, false) {
             s["update"] = rel;
         }

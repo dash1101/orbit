@@ -18,6 +18,7 @@ mod runner;
 mod server;
 mod systemd;
 mod term;
+mod userpath;
 mod util;
 mod webengine;
 mod window;

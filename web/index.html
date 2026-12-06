@@ -1580,6 +1580,8 @@ function finishJob() {
   const body = h("div", { class: "stage" }, h("div", { class: "result " + tone }, art,
     h("h3", {}, ok ? (r.headline || "Done.") : j.state === "cancelled" ? "Stopped." : "That didn't work."),
     h("p", {}, rt(ok ? (r.body || "") : j.error)),
+    ok && r.note ? h("div", { class: "callout", style: "max-width:540px;margin:8px auto 0" }, r.note,
+      r.code ? h("div", { style: "margin-top:6px" }, h("code", { style: "user-select:all;word-break:break-all" }, r.code)) : null) : null,
     !ok && j.hint ? h("div", { class: "callout warn", style: "animation-delay:.6s;max-width:540px;margin:8px auto 0" }, rt(j.hint)) : null,
     j.dryRun ? h("p", { class: "t-warn", style: "font-size:12.5px" }, "dry run: nothing was actually changed") : null,
     auto),
