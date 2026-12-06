@@ -662,7 +662,9 @@ mod tests {
         let without = r.summary("install", &Map::new(), Some(&release(&OLD))).join("\n");
         assert!(!without.contains("desktop") && !without.contains("apps menu"), "{without}");
         let mac = RpcortexStudioRecipe::new(host("darwin", "arm64"), Arc::new(Sources::github()));
-        assert!(mac.summary("install", &Map::new(), Some(&new)).iter().any(|l| l.contains("/home/u/Applications")));
+        // Built the way the summary builds it: on Windows, joining adds a backslash.
+        let apps = mac.h().home.join("Applications").display().to_string();
+        assert!(mac.summary("install", &Map::new(), Some(&new)).iter().any(|l| l.contains(&apps)), "{apps}");
     }
 
     #[test]
