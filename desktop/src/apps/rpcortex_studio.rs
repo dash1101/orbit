@@ -130,8 +130,13 @@ impl RpcortexStudio {
     }
 
     /// The theme to open it in: Orbit's own, when "follow Orbit's theme" is on and Orbit's is one of its themes.
+    /// Only while it has no theme of its own: one chosen in Orbit's settings or in it is what it opens in, so that
+    /// choice is seen.
     fn launch_theme(&self) -> Option<String> {
         if !self.hub().get("followTheme").and_then(|v| v.as_bool()).unwrap_or(true) {
+            return None;
+        }
+        if self.doc()["theme"].as_str().is_some_and(|t| THEMES.iter().any(|(id, _)| *id == t)) {
             return None;
         }
         let t = self.ctx.config.get("theme").as_str().unwrap_or("").to_string();
@@ -264,9 +269,9 @@ impl App for RpcortexStudio {
         let desktop = desktop_app().is_some();
         let mut look = vec![
             with(field("followTheme", "Open it in Orbit's theme", "bool", json!(follow), "hub"),
-                 json!({"help": "When Orbit's theme is one RPCortex Studio has too (all the built-in ones), RPC Studio and the terminal program open in it."})),
+                 json!({"help": "Until RPC Studio and the terminal program have a theme of their own, they open in Orbit's theme (when it's one they have too, as all the built-in ones are)."})),
             with(field("theme", "Its own theme", "choice", json!(if cur.is_empty() { "tui".to_string() } else { cur }), "app"),
-                 json!({"options": options, "help": "Used by RPC Studio and the terminal program when they aren't opened in Orbit's theme. An open RPC Studio changes at once."})),
+                 json!({"options": options, "help": "Their own theme, set here or in them. Once there is one, they open in it instead of Orbit's, and an open RPC Studio changes at once."})),
         ];
         if !desktop {
             return vec![json!({"title": "look", "fields": look})];

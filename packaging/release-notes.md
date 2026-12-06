@@ -2,8 +2,8 @@
 
 **New in 0.8.7**
 
-- **RPCortex Studio's settings in Orbit change RPC Studio too.** Its theme, the account it logs in as, whether it reconnects to the last board when it opens, and its animations are all in its settings in Orbit, and an open RPC Studio picks up a change at once. *Open it in Orbit's theme* now opens the desktop app in Orbit's theme as well. Orbit keeps only the account's name, never a password.
-- **RPC Studio's own icon on Linux:** its name and icon in the title bar and the taskbar, once Orbit has refreshed its menu entry. Update or reinstall RPCortex Studio from Orbit to get it.
+- **RPCortex Studio's settings in Orbit change RPC Studio too.** Its theme, the account it logs in as, whether it reconnects to the last board when it opens, and its animations are all in its settings in Orbit, and an open RPC Studio picks up a change at once. *Open it in Orbit's theme* now opens the desktop app in Orbit's theme as well, until you give RPC Studio a theme of its own: then that one is what it opens in. Orbit keeps only the account's name, never a password.
+- **RPC Studio's own icon on Linux:** its name and icon in the title bar and the taskbar, once Orbit has refreshed its menu entry. Update or reinstall RPCortex Studio from Orbit to get it (with the RPCortex Studio release after 1.6.2; for 1.6.2 and before, Orbit writes the entry the way those versions need).
 - **Orbit tells you when `rpc` can't be found.** On Linux and macOS, RPCortex Studio's commands live in ~/.local/bin. When that folder isn't on your PATH, its page in Orbit says so and how to fix it, and installing or updating it offers to add the line to your shell's profile for you. When your login already adds it, Orbit says so, and that logging out and back in is all it takes.
 
 **New in 0.8.6**

@@ -82,14 +82,25 @@ pub fn exec_arg(p: &str) -> String {
     q.replace('\\', "\\\\").replace('%', "%%")
 }
 
-/// The desktop app's apps-menu entry. The app sets its GTK program name to its app id, so its window's Wayland app id
-/// and X11 WM_CLASS are app.novalabs.rpcstudio, the name of this entry's file: StartupWMClass says so too, and the dock
-/// and title bar show its name and icon.
-pub fn menu_entry(app: &str, icon: &str) -> String {
+/// The desktop app's window class. From the release after 1.6.2 the app sets its GTK program name to its app id, so
+/// its window's Wayland app id and X11 WM_CLASS are app.novalabs.rpcstudio, the name of this entry's file; 1.6.2 and
+/// before are named after their file, rpc-studio. An entry written for the version it opens keeps matching either.
+pub fn wm_class(version: &str) -> &'static str {
+    let n: Vec<u64> = version.trim().trim_start_matches(['v', 'V']).split(|c: char| !c.is_ascii_digit())
+        .take(3).map(|p| p.parse().unwrap_or(0)).collect();
+    match n.as_slice() {
+        [a, b, c, ..] if (*a, *b, *c) <= (1, 6, 2) => "rpc-studio",
+        _ => APP_ID,
+    }
+}
+
+/// The desktop app's apps-menu entry. StartupWMClass ties its window to this entry, so the dock and title bar show
+/// its name and icon.
+pub fn menu_entry(app: &str, icon: &str, class: &str) -> String {
     ["[Desktop Entry]".to_string(), "Type=Application".into(), "Name=RPC Studio".into(), "GenericName=RPCortex device tool".into(),
      "Comment=Drive an RPCortex board from the computer: files, packages, firmware, logs and a terminal".into(),
      format!("Exec={}", exec_arg(app)), format!("Icon={icon}"), "Terminal=false".into(), "Categories=Development;Electronics;".into(),
-     "Keywords=RPCortex;rpc;serial;board;".into(), format!("StartupWMClass={APP_ID}"), String::new()].join("\n")
+     "Keywords=RPCortex;rpc;serial;board;".into(), format!("StartupWMClass={class}"), String::new()].join("\n")
 }
 
 /// What terminals do when the login adds ~/.local/bin but this login started before the folder was there.
@@ -388,7 +399,8 @@ impl RpcortexStudioRecipe {
         }
         if desktop && h.system == "linux" {
             s.write_file(&self.menu_icon_path(), &menu_icon(), None)?;
-            s.write_file(&self.menu_entry_path(), &menu_entry(&sv(&self.desktop_app()), APP_ID), None)?;
+            let v = s.vars["rel"]["tag"].as_str().unwrap_or("").to_string();
+            s.write_file(&self.menu_entry_path(), &menu_entry(&sv(&self.desktop_app()), APP_ID, wm_class(&v)), None)?;
         }
         let [studio, rpc] = [self.links()[0].clone(), self.links()[1].clone()];
         s.symlink(&self.exe(), &studio)?;
@@ -903,7 +915,7 @@ mod tests {
 
     #[test]
     fn the_menu_entry_opens_the_desktop_app() {
-        let e = menu_entry("/home/u/.local/share/rpcortex-studio/rpc-studio.AppImage", APP_ID);
+        let e = menu_entry("/home/u/.local/share/rpcortex-studio/rpc-studio.AppImage", APP_ID, wm_class("v1.7.0"));
         let lines: Vec<&str> = e.lines().collect();
         assert_eq!(lines[0], "[Desktop Entry]");
         for l in ["Type=Application", "Name=RPC Studio", "Exec=\"/home/u/.local/share/rpcortex-studio/rpc-studio.AppImage\"",
@@ -911,6 +923,14 @@ mod tests {
             assert!(lines.contains(&l), "{l} in\n{e}");
         }
         assert!(e.ends_with('\n'));
+        // the window's class follows the version installed: named after its file up to 1.6.2
+        assert_eq!(wm_class("v1.6.2"), "rpc-studio");
+        assert_eq!(wm_class("1.6.0"), "rpc-studio");
+        assert_eq!(wm_class("v1.6.3"), APP_ID);
+        assert_eq!(wm_class("v1.7.0"), APP_ID);
+        assert_eq!(wm_class("2.0.0-beta.1"), APP_ID);
+        assert_eq!(wm_class(""), APP_ID);
+        assert!(menu_entry("/x", APP_ID, wm_class("v1.6.2")).contains("StartupWMClass=rpc-studio\n"));
         // a home folder with a space, or characters the Exec line reserves
         assert_eq!(exec_arg("/home/a b/x.AppImage"), "\"/home/a b/x.AppImage\"");
         assert_eq!(exec_arg("/home/$u/100%/x"), "\"/home/\\\\$u/100%%/x\"");
