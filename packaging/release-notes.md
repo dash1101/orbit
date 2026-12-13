@@ -1,5 +1,9 @@
 **Orbit** by NovaLabs: one place for YTM Starcast, Nova, YTDL-UI and xmas-tui. Each download is the program itself: nothing to unpack, and nothing else to install.
 
+**New in 0.8.8**
+
+- **Orbit can let you open an RPCortex board's USB port.** When you can't open it, installing RPCortex Studio offers to add a rule for RPCortex boards (the system asks for your password; Orbit never sees it). It works at once, with no logging out, and covers boards you plug in later. The rule stays if you remove RPCortex Studio.
+
 **New in 0.8.7**
 
 - **RPCortex Studio's settings in Orbit change RPC Studio too.** Its theme, the account it logs in as, whether it reconnects to the last board when it opens, and its animations are all in its settings in Orbit, and an open RPC Studio picks up a change at once. *Open it in Orbit's theme* now opens the desktop app in Orbit's theme as well, until you give RPC Studio a theme of its own: then that one is what it opens in. Orbit keeps only the account's name, never a password.

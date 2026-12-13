@@ -14,6 +14,10 @@
 //! When nothing puts ~/.local/bin on the PATH that terminals get, Orbit offers to add one line to the login shell's
 //! profile (see userpath.rs), and its last screen says what terminals find and when.
 //!
+//! Linux: when this user can't open the board's serial port, Orbit can add a udev rule (as the administrator, after the
+//! system asks for the password) that gives the logged-in user the port of any Raspberry Pi RP2040/RP2350 board
+//! (USB vendor 2e8a), at once and without logging out.
+//!
 //! Every file is checked against the release's SHA256SUMS. Orbit's note in Studio's folder (orbit-install.json) says
 //! which version it put there, and which of its files live outside that folder, so removing it takes exactly those.
 use crate::engine::Session;
@@ -29,6 +33,13 @@ use std::sync::Arc;
 const REPO: &str = "dash1101/rpcortex-studio";
 const SUMS: &str = "SHA256SUMS";
 const MARKER: &str = "orbit-install.json";
+/// The udev rule that lets the logged-in user open the board's port.
+pub const RULE_PATH: &str = "/etc/udev/rules.d/60-rpcortex.rules";
+
+/// The rule's text: uaccess gives the port to whoever is logged in at the computer, no group needed.
+pub fn rule_text(group: &str) -> String {
+    format!("SUBSYSTEM==\"tty\", ATTRS{{idVendor}}==\"2e8a\", TAG+=\"uaccess\", MODE=\"0660\", GROUP=\"{group}\"\n")
+}
 /// The desktop app's id (its Tauri identifier): the name of its apps-menu entry and icon on Linux.
 const APP_ID: &str = "app.novalabs.rpcstudio";
 /// Studio's icon as Orbit shows it (web/apps, from Studio's own repository).
@@ -239,6 +250,9 @@ impl RpcortexStudioRecipe {
     /// (some desktops give the logged-in user access without the group); without one, membership of the serial group.
     fn serial_access(&self) -> (bool, &'static str) {
         let group = serial_group(&std::fs::read_to_string("/etc/group").unwrap_or_default());
+        if std::path::Path::new(RULE_PATH).is_file() {
+            return (true, group);
+        }
         let ports: Vec<PathBuf> = std::fs::read_dir("/dev").map(|r| r.flatten().map(|e| e.path())
             .filter(|p| p.file_name().map(|n| n.to_string_lossy().starts_with("ttyACM")).unwrap_or(false)).collect()).unwrap_or_default();
         if !ports.is_empty() {
@@ -416,6 +430,23 @@ impl RpcortexStudioRecipe {
         Ok(true)
     }
 
+    /// Linux, when chosen and needed: the udev rule (see the top of this file). Not having it doesn't stop the install.
+    fn access(&self, s: &mut Session) -> Res<bool> {
+        let (ok, group) = self.serial_access();
+        if self.h().system != "linux" || ok || !s.opt_bool("serial", true) {
+            return Ok(false);
+        }
+        let script = format!("printf '%s' \"$1\" > {RULE_PATH} && udevadm control --reload-rules && udevadm trigger --subsystem-match=tty");
+        let argv = vec!["sh".to_string(), "-c".into(), script, "sh".into(), rule_text(group)];
+        let done = || std::path::Path::new(RULE_PATH).is_file();
+        match s.admin(&argv, "let you open the board's port", Some(&done), "") {
+            Ok(_) => s.detail("added"),
+            Err(crate::util::Error::Cancelled) => return Err(crate::util::Error::Cancelled),
+            Err(e) => s.log(&format!("The board's port wasn't allowed ({e}). Install again to try once more.")),
+        }
+        Ok(true)
+    }
+
     /// The program runs and says its version (it never opens a serial port for that).
     fn check(&self, s: &mut Session) -> Res<bool> {
         if s.dry_run {
@@ -534,8 +565,9 @@ impl Recipe for RpcortexStudioRecipe {
                                 "Needed to use it, not to install it. Close other programs that use the board's port first (PuTTY, screen, the browser tool).")];
         if self.h().system == "linux" {
             let (ok, group) = self.serial_access();
-            out.push(need(&format!("Access to USB serial ports (the {group} group)"), ok,
-                          &format!("Run `sudo usermod -aG {group} $USER`, then log out and back in. Until then RPCortex Studio can't open the board."),
+            out.push(need("Access to the board's USB serial port", ok,
+                          &format!("Orbit can allow it for you: see “Let it open the board” in the next step. Or run `sudo usermod -aG {group} $USER`, \
+                                    then log out and back in."),
                           false, ""));
             // an AppImage mounts itself with FUSE: without it, the desktop app doesn't start (the terminal one does).
             // Not asked when the release Orbit would install is known to come without the desktop app.
@@ -559,8 +591,14 @@ impl Recipe for RpcortexStudioRecipe {
         if self.h().system == "windows" {
             return vec![];
         }
-        let mut out = vec![option("rpc", "Also the rpc command", "bool", json!(true),
-                                  "The same program under the name rpc, the command-line tool (`rpc exec \"ver\"` …). Never replaces an rpc that isn't RPCortex Studio's.")];
+        let mut out = vec![];
+        if self.h().system == "linux" && !self.serial_access().0 {
+            out.push(option("serial", "Let it open the board", "bool", json!(true),
+                            &format!("Adds a rule for RPCortex boards ({RULE_PATH}) so you can open their port at once, without logging out. \
+                                      As the administrator: the system asks for your password first.")));
+        }
+        out.push(option("rpc", "Also the rpc command", "bool", json!(true),
+                        "The same program under the name rpc, the command-line tool (`rpc exec \"ver\"` …). Never replaces an rpc that isn't RPCortex Studio's."));
         // only when nothing puts ~/.local/bin on the PATH that terminals get (a profile that adds it isn't touched)
         if let Some(found) = self.path().filter(|f| f.state == State::Missing) {
             let file = userpath::tilde(&found.profile, &self.h().home);
@@ -568,6 +606,10 @@ impl Recipe for RpcortexStudioRecipe {
                             &format!("Terminals won't find its commands until ~/.local/bin is on your PATH. Orbit adds one line for it to {file}.")));
         }
         out
+    }
+
+    fn needs_admin(&self, op: &str) -> Value {
+        json!(op == "install" && self.h().system == "linux" && !self.serial_access().0)
     }
 
     fn assets(&self, rel: &Value) -> Vec<String> {
@@ -627,6 +669,9 @@ impl Recipe for RpcortexStudioRecipe {
             let file = userpath::tilde(&self.h().profile_file(), &self.h().home);
             out.push(format!("Put ~/.local/bin on your PATH: one line in {file}"));
         }
+        if system == "linux" && !self.serial_access().0 && opts.get("serial").and_then(|v| v.as_bool()).unwrap_or(true) {
+            out.push("Let you open the board's port: add a udev rule, as the administrator (the system asks for your password first)".into());
+        }
         out.push("Check that the terminal program starts and says its version".into());
         out
     }
@@ -649,6 +694,7 @@ impl Recipe for RpcortexStudioRecipe {
                 "linux" => "Add its commands and menu entry",
                 _ => "Add its commands",
             }, 0.5, me(Self::commands)),
+            step("access", "Let it open the board", 0.5, me(Self::access)),
             step("check", "Check that it starts", 0.5, me(Self::check)),
         ]
     }
@@ -986,6 +1032,7 @@ mod tests {
         assert_eq!(serial_group("root:x:0:\ndialout:x:20:u\n"), "dialout");
         assert_eq!(serial_group("root:x:0:\nuucp:x:14:\n"), "uucp");
         assert_eq!(serial_group(""), "dialout");
+        assert_eq!(rule_text("dialout"), "SUBSYSTEM==\"tty\", ATTRS{idVendor}==\"2e8a\", TAG+=\"uaccess\", MODE=\"0660\", GROUP=\"dialout\"\n");
         #[cfg(unix)]
         assert!(!can_read_write(std::path::Path::new("/nonexistent/ttyACM9")));
     }
