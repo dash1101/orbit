@@ -1,6 +1,6 @@
 # Orbit
 
-By NovaLabs. Standalone downloads for Linux, Windows, macOS and Android are on the [releases page](../../releases): nothing needs installing first.
+By Phylax (formerly NovaLabs). Standalone downloads for Linux, Windows, macOS and Android are on the [releases page](../../releases): nothing needs installing first.
 
 One place for all your apps: install them, see at a glance whether each one is running, start and stop it, change its
 settings, read its log and update it when a new release is out. It comes with support for
