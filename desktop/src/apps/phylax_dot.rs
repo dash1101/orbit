@@ -30,7 +30,7 @@ impl PhylaxDot {
         let mut argv = vec![exe_in(&Host::real()).to_string_lossy().into_owned()];
         argv.extend(words.split(' ').map(String::from));
         // Sent away he first runs off the screen, and his program waits for that
-        crate::runner::run_capture(&argv, Duration::from_secs(if words == "stop" { 20 } else { 8 }), true)
+        crate::runner::run_capture(&argv, Duration::from_secs(if words == "stop" { 45 } else { 8 }), true)
     }
 
     fn read(&self) -> HashMap<String, String> {
