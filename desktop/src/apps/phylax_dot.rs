@@ -29,7 +29,8 @@ impl PhylaxDot {
     fn say(&self, words: &str) -> (i32, String) {
         let mut argv = vec![exe_in(&Host::real()).to_string_lossy().into_owned()];
         argv.extend(words.split(' ').map(String::from));
-        crate::runner::run_capture(&argv, Duration::from_secs(8), true)
+        // Sent away he first runs off the screen, and his program waits for that
+        crate::runner::run_capture(&argv, Duration::from_secs(if words == "stop" { 20 } else { 8 }), true)
     }
 
     fn read(&self) -> HashMap<String, String> {
@@ -42,7 +43,8 @@ impl PhylaxDot {
 fn words_for(key: &str, v: &Value) -> Option<Vec<String>> {
     let w = |a: &str, b: &str| Some(vec![a.to_string(), b.to_string()]);
     match key {
-        "size" => v.as_str().filter(|s| ["auto", "1", "2", "3"].contains(s)).and_then(|s| w("size", s)),
+        "size" => v.as_str().filter(|s| ["auto", "1", "1.5", "2"].contains(s)).and_then(|s| w("size", s)),
+        "follow" => v.as_str().filter(|s| ["seldom", "often"].contains(s)).and_then(|s| w("follow", s)),
         "autostart" => v.as_bool().and_then(|on| w("autostart", if on { "on" } else { "off" })),
         "name" => v.as_str().map(str::trim).filter(|s| !s.is_empty()).and_then(|s| w("name", s)),
         _ => None,
@@ -106,10 +108,19 @@ impl App for PhylaxDot {
         let s = self.read();
         let get = |k: &str| s.get(k).cloned().unwrap_or_default();
         let size = get("size");
-        let size = if ["1", "2", "3"].contains(&size.as_str()) { size } else { "auto".into() };
+        let size = if ["1", "1.5", "2"].contains(&size.as_str()) { size } else { "auto".into() };
+        // Between small and large there is a sharp size only on some displays, and only he knows; so it's shown when he has it
+        let mut sizes = vec![json!(["auto", "fits the display"]), json!(["1", "small"])];
+        if size == "1.5" {
+            sizes.push(json!(["1.5", "medium"]));
+        }
+        sizes.push(json!(["2", "large"]));
+        let follow = if get("follow") == "often" { "often" } else { "seldom" };
         vec![json!({"title": "Dot", "fields": [
             with(field("size", "Size", "choice", json!(size), "app"),
-                 json!({"options": [["auto", "fits the display"], ["1", "small"], ["2", "middle"], ["3", "large"]]})),
+                 json!({"options": sizes})),
+            with(field("follow", "Follows me", "choice", json!(follow), "app"),
+                 json!({"options": [["seldom", "now and then"], ["often", "a lot"]]})),
             with(field("name", "Name", "text", json!(get("name")), "app"), json!({"maxLen": 24})),
             field("autostart", "Start with the computer", "bool", json!(get("autostart") == "on"), "app"),
         ]})]
@@ -172,7 +183,9 @@ mod tests {
         assert_eq!(words_for("size", &json!("2")).unwrap(), ["size", "2"]);
         assert_eq!(words_for("autostart", &json!(true)).unwrap(), ["autostart", "on"]);
         assert_eq!(words_for("name", &json!(" Mia May ")).unwrap(), ["name", "Mia May"]);
-        for (k, v) in [("size", json!("9")), ("size", json!(2)), ("name", json!(" ")), ("autostart", json!("on")), ("away", json!("1"))] {
+        assert_eq!(words_for("size", &json!("1.5")).unwrap(), ["size", "1.5"]);
+        assert_eq!(words_for("follow", &json!("often")).unwrap(), ["follow", "often"]);
+        for (k, v) in [("size", json!("3")), ("follow", json!("always")), ("size", json!("9")), ("size", json!(2)), ("name", json!(" ")), ("autostart", json!("on")), ("away", json!("1"))] {
             assert!(words_for(k, &v).is_none(), "{k} {v}");
         }
     }

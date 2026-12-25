@@ -151,3 +151,6 @@ a lot
 fahrenheit
 celsius
 none
+small
+medium
+large
