@@ -51,6 +51,9 @@ APPS = [
          "pkgs": ["app.novalabs.rpcstudio"], "apk": ["rpcortex-studio-android.apk"], "sums": "SHA256SUMS",
          "note": "Plug the board into the phone's USB-C port (or through an OTG adapter) and Android offers to open RPCortex Studio.",
          "extra": "Needs Android 8 or later and a phone that can host USB devices."}},
+    {"id": "phylax-dot", "name": "Dot",
+     "blurb": "A small cat who lives on your desktop: he follows the pointer, sits on your windows and falls asleep",
+     "repo": "dash1101/phylax-dot", "color": "#ee3b3b", "icon": "apps/phylax-dot.svg"},
     {"id": "orbit", "name": "Orbit", "blurb": "This app",
      "repo": "dash1101/orbit", "color": "#f0668e", "icon": "icon.svg",
      "android": {

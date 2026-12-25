@@ -7,6 +7,7 @@
 pub mod custom;
 pub mod discord;
 pub mod nova;
+pub mod phylax_dot;
 pub mod rpcortex_studio;
 pub mod starcast;
 pub mod xmas_tui;
@@ -354,6 +355,9 @@ pub fn load(ctx: &Arc<Ctx>) -> Vec<Arc<dyn App>> {
     }
     if rpcortex_studio::installed() {
         apps.push(Arc::new(rpcortex_studio::RpcortexStudio::new(ctx.clone())));
+    }
+    if phylax_dot::installed() {
+        apps.push(Arc::new(phylax_dot::PhylaxDot::new(ctx.clone())));
     }
     for spec in ctx.config.get("custom").as_array().cloned().unwrap_or_default() {
         let id = spec["id"].as_str().unwrap_or("").to_string();

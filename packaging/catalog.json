@@ -89,6 +89,14 @@
    }
   },
   {
+   "id": "phylax-dot",
+   "name": "Dot",
+   "blurb": "A small cat who lives on your desktop: he follows the pointer, sits on your windows and falls asleep",
+   "repo": "dash1101/phylax-dot",
+   "color": "#ee3b3b",
+   "icon": "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" viewBox=\"0 0 128 128\"><image width=\"128\" height=\"128\" xlink:href=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAFEElEQVR4nO2dPUwUQRiGzx8SQ2FA7KwopAELpaABKyoSgcRKEk4jlZUXDRY2amOhkWBlpQZI1MYENLGyEWhMBAuhwcKKTsQYQ0OMFoa578gON3Pzs7P3vk81bGb3hs2X99355q9UIoTgcijPHx84e/5v1vWlz4u5tguJw3k3gOQLAwCc6FIrZf/d+/nMOkODo6pMOwgLFQAcBgA4R/NuwB4ba1/zboI3itS7oQKAwwAAJxkL6Oo5rcrT0w9VuVKZVHKaooTuYdi7Se5/oQKAwwAAJxkL2B2+oMpdb97m2JKD0X3h62Q/dagA4DAAwEnGAnSk0COQsi/bI3su0sJaEraw/VABwGEAgBPFAkySJC7P9IW0FVvZ15H60DYVABwGADi59gJMJFQ3RtB5+4b39ox4kv0iQQUAhwEATvKJIImU4o37U6rsyw50sm9CkZI/EioAOAwAcAplAZIaifYkv11enpJ+8kdCBQCHAQBOMAuQufSF1j+ZdeSXcxETLEX98pdQAcBhAIDj/IWqG5aVst8MUpmFbjmbTEyN7BzJrJNK74AKAA4DAJyGegEmX/gm9PUONHzvx5Wlhu/11Ya5mWd16+jejxx6ztMOqADgMADAMbYAW9l/tbmtyq2z86r84PEjVV6fPaHK3eUfdZ9ZU19It60dSNlvuVP9Yt+9N5VVvQZZf/zyVVW+df2mKncatOHS9vfqHznaARUAHAYAOMkMB69/W1Pl7s4e2DbEhgoADgMAnGQsIAXJTaENsaECgMMAACcZC9AlheT10OiSQvJ6s0EFAIcBAE50C5B5e5nPl1Kvk31pDS7DwfJe3biATvalNcjh4C+r6w23J0+oAOAwAMDJtRegswOT+iHaYDI7SNZvhjMOqADgMADAaWj2iZwdVDOzRfCy/aQqx9xI+dfTF5nXj0+MeXm+iexXKpOqbPJ+dLOAYhw9QwUAhwEAjtelYVvbW5l1Oto7VFlnB7rVwSbLyvoMJoia1NFhK/u6HUclJrLftpxtZz/7q3bmagdUAHAYAOB4nYOukzudNUiWT7WpslxTML6ybNUGXTLHRPZtEzs62bdFvrfF1Q/q+vDOZt17Xe2ACgAOAwCcKMuQbPf2lzt2poCUeomvhIzJl78OWgBxggEAThL71JRK/jadCIHc5yeE7OuSY2PHdjKvMxFEvMEAACeZdQESmf+f6+23uvfabEfm9Sfl+skoSd/M8+ofml5AaO5+yk4EVTz+BhUAHAYAOElagMR2LKC0PuLlOSEmfLocoOlr3GE/VABwGADg5GoBIc4U/t294OU5ugMr8zrCPhRUAHAYAOBEt4AQsh+TmHZge3hlI1ABwGEAgJN8IkjyWmw6HYKL5dGgz5c2MTQ4amWFoayHCgAOAwCc5C1Ayn4IiZY5f91v1Rxbn9OmEKF6BFQAcBgA4ESxgKInf3S4fJm79AhkHXkv1wUQaxgA4CTfCyAH45ogogKAwwAAJ7oFhM7n+yJmO116BK5QAcBhAIATzAJckj8y3+6yD7/LOIJt/TPnulW5SBNHqQDgMADA8WoBzZrzt8U2OWP73nwOSVMBwGEAgMOxgIjotstzsUvXVcNUAHAYAODQAgIzUb6iyi6TWkNNRqUCgMMAAIcWkDA62fe5XxAVABwGADi0gARwOZXMFSoAOAwAcJKxgCIexW7bZlupl4SaWUQFAIcBAE6wCYu2J4WR/8SeREoFAIcBQAghhGDyD38J/xMk7DpwAAAAAElFTkSuQmCC\"/></svg>"
+  },
+  {
    "id": "orbit",
    "name": "Orbit",
    "blurb": "This app",
