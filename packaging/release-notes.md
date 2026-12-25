@@ -1,4 +1,9 @@
-**Orbit** by NovaLabs: one place for YTM Starcast, Nova, YTDL-UI and xmas-tui. Each download is the program itself: nothing to unpack, and nothing else to install.
+**Orbit** by Phylax: one place for YTM Starcast, Nova, YTDL-UI, xmas-tui, RPCortex Studio and Dot. Each download is the program itself: nothing to unpack, and nothing else to install.
+
+**New in 0.8.9**
+
+- **Dot, a small cat for your desktop.** He's the mascot of Phylax: he comes along with your pointer, sits on your windows and falls asleep. Orbit installs, updates and removes him on Windows, macOS and Linux. His page has his size, how much he follows you, his name and starting with the computer, and buttons to call him, throw yarn, give him a treat or send him away. He uses no network. This is his first release: he has been tried the most on Linux with KDE Plasma, and only built, not yet watched, on Windows and macOS. More about him: https://phylaxlabs.app/dot
+- **NovaLabs is now Phylax.** Same project, new name.
 
 **New in 0.8.8**
 
